@@ -102,7 +102,9 @@ class AuditEntryModel(Base):
     __tablename__ = "human_corrections"
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_new_id)
-    document_id: Mapped[str] = mapped_column(String(36), index=True, nullable=False)
+    document_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("documents.id", ondelete="CASCADE"), index=True, nullable=False
+    )
     tenant_id: Mapped[str] = mapped_column(String(36), nullable=False, default="local", index=True)
     field_path: Mapped[str] = mapped_column(String(100), nullable=False)
     old_value: Mapped[str] = mapped_column(Text, nullable=True)
@@ -139,7 +141,9 @@ class DocumentJob(Base):
     __tablename__ = "document_jobs"
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_new_id)
-    document_id: Mapped[str] = mapped_column(String(36), nullable=False, index=True)
+    document_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("documents.id", ondelete="CASCADE"), nullable=False, index=True
+    )
     tenant_id: Mapped[str] = mapped_column(String(36), nullable=False, default="local", index=True)
     status: Mapped[str] = mapped_column(String(20), nullable=False, default="queued", index=True)
     attempt_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
@@ -160,7 +164,9 @@ class DocumentEvent(Base):
     __tablename__ = "document_events"
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_new_id)
-    document_id: Mapped[str] = mapped_column(String(36), nullable=False, index=True)
+    document_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("documents.id", ondelete="CASCADE"), nullable=False, index=True
+    )
     tenant_id: Mapped[str] = mapped_column(String(36), nullable=False, default="local", index=True)
     event_type: Mapped[str] = mapped_column(String(40), nullable=False)
     status: Mapped[str] = mapped_column(String(20), nullable=False)
@@ -180,7 +186,7 @@ class OCRToken(Base):
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_new_id)
     document_id: Mapped[str] = mapped_column(
-        String(36), ForeignKey("documents.id"), nullable=False, index=True
+        String(36), ForeignKey("documents.id", ondelete="CASCADE"), nullable=False, index=True
     )
     tenant_id: Mapped[str] = mapped_column(String(36), nullable=False, default="local", index=True)
     page: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
@@ -206,7 +212,7 @@ class DocumentPreprocessingArtifact(Base):
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_new_id)
     document_id: Mapped[str] = mapped_column(
-        String(36), ForeignKey("documents.id"), nullable=False, index=True
+        String(36), ForeignKey("documents.id", ondelete="CASCADE"), nullable=False, index=True
     )
     tenant_id: Mapped[str] = mapped_column(String(36), nullable=False, default="local", index=True)
     page: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
@@ -249,6 +255,12 @@ class Vendor(Base):
     ifsc: Mapped[str | None] = mapped_column(String(20), nullable=True)
     state: Mapped[str | None] = mapped_column(String(120), nullable=True)
     payment_terms: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    onboarding_status: Mapped[str] = mapped_column(
+        String(30), default="pending_verification", nullable=False
+    )
+    verification_notes: Mapped[str | None] = mapped_column(Text, nullable=True)
+    verified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    verified_by: Mapped[str | None] = mapped_column(String(100), nullable=True)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utc_now)
     updated_at: Mapped[datetime] = mapped_column(
@@ -269,9 +281,11 @@ class Invoice(Base):
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_new_id)
     tenant_id: Mapped[str] = mapped_column(String(36), nullable=False, default="local", index=True)
-    document_id: Mapped[str] = mapped_column(String(36), ForeignKey("documents.id"), nullable=False)
+    document_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("documents.id", ondelete="CASCADE"), nullable=False
+    )
     vendor_id: Mapped[str | None] = mapped_column(
-        String(36), ForeignKey("vendors.id"), nullable=True
+        String(36), ForeignKey("vendors.id", ondelete="SET NULL"), nullable=True
     )
     invoice_number: Mapped[str | None] = mapped_column(String(120), nullable=True)
     normalized_invoice_number: Mapped[str | None] = mapped_column(String(120), nullable=True)
@@ -297,6 +311,13 @@ class Invoice(Base):
     )
     status: Mapped[str] = mapped_column(String(30), default="review_required", nullable=False)
     review_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    routing_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    auto_approved: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    assigned_to: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    review_started_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    reviewed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     overall_confidence: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
     confidence_score: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
     risk_score: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
@@ -315,7 +336,7 @@ class InvoiceItem(Base):
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_new_id)
     invoice_id: Mapped[str] = mapped_column(
-        String(36), ForeignKey("invoices.id"), nullable=False, index=True
+        String(36), ForeignKey("invoices.id", ondelete="CASCADE"), nullable=False, index=True
     )
     description: Mapped[str] = mapped_column(Text, default="", nullable=False)
     sku: Mapped[str | None] = mapped_column(String(120), nullable=True)
@@ -350,7 +371,7 @@ class InvoiceTax(Base):
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_new_id)
     invoice_id: Mapped[str] = mapped_column(
-        String(36), ForeignKey("invoices.id"), nullable=False, index=True
+        String(36), ForeignKey("invoices.id", ondelete="CASCADE"), nullable=False, index=True
     )
     tax_type: Mapped[str] = mapped_column(String(30), nullable=False)
     rate_percent: Mapped[Decimal | None] = mapped_column(Numeric(8, 3), nullable=True)
@@ -362,7 +383,7 @@ class InvoiceValidation(Base):
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_new_id)
     invoice_id: Mapped[str] = mapped_column(
-        String(36), ForeignKey("invoices.id"), nullable=False, index=True
+        String(36), ForeignKey("invoices.id", ondelete="CASCADE"), nullable=False, index=True
     )
     rule: Mapped[str] = mapped_column(String(80), nullable=False)
     passed: Mapped[bool] = mapped_column(Boolean, nullable=False)
@@ -377,7 +398,7 @@ class InvoiceRiskFlag(Base):
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_new_id)
     invoice_id: Mapped[str] = mapped_column(
-        String(36), ForeignKey("invoices.id"), nullable=False, index=True
+        String(36), ForeignKey("invoices.id", ondelete="CASCADE"), nullable=False, index=True
     )
     code: Mapped[str] = mapped_column(String(80), nullable=False)
     points: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
@@ -393,7 +414,7 @@ class WorkflowEvent(Base):
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_new_id)
     invoice_id: Mapped[str] = mapped_column(
-        String(36), ForeignKey("invoices.id"), nullable=False, index=True
+        String(36), ForeignKey("invoices.id", ondelete="CASCADE"), nullable=False, index=True
     )
     tenant_id: Mapped[str] = mapped_column(String(36), nullable=False, default="local", index=True)
     action: Mapped[str] = mapped_column(String(40), nullable=False)
@@ -401,6 +422,8 @@ class WorkflowEvent(Base):
     to_status: Mapped[str] = mapped_column(String(30), nullable=False)
     actor: Mapped[str] = mapped_column(String(100), default="local_user", nullable=False)
     comment: Mapped[str | None] = mapped_column(Text, nullable=True)
+    override_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    metadata_json: Mapped[dict] = mapped_column(JSON, default=dict, nullable=False)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=_utc_now, index=True
     )
@@ -411,10 +434,10 @@ class AIRun(Base):
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_new_id)
     document_id: Mapped[str] = mapped_column(
-        String(36), ForeignKey("documents.id"), nullable=False, index=True
+        String(36), ForeignKey("documents.id", ondelete="CASCADE"), nullable=False, index=True
     )
     invoice_id: Mapped[str | None] = mapped_column(
-        String(36), ForeignKey("invoices.id"), nullable=True
+        String(36), ForeignKey("invoices.id", ondelete="SET NULL"), nullable=True
     )
     provider: Mapped[str] = mapped_column(String(40), nullable=False)
     model: Mapped[str | None] = mapped_column(String(120), nullable=True)
@@ -513,7 +536,7 @@ class Payment(Base):
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_new_id)
     tenant_id: Mapped[str] = mapped_column(String(36), nullable=False, default="local", index=True)
     invoice_id: Mapped[str] = mapped_column(
-        String(36), ForeignKey("invoices.id"), nullable=False, index=True
+        String(36), ForeignKey("invoices.id", ondelete="CASCADE"), nullable=False, index=True
     )
     amount: Mapped[Decimal] = mapped_column(Numeric(18, 2), nullable=False)
     payment_date: Mapped[date] = mapped_column(Date, nullable=False)
@@ -522,6 +545,28 @@ class Payment(Base):
     status: Mapped[str] = mapped_column(String(20), default="confirmed", nullable=False)
     notes: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utc_now)
+
+
+class WorkspacePolicy(Base):
+    """Tenant-scoped automation & governance thresholds for STP routing."""
+
+    __tablename__ = "workspace_policies"
+
+    tenant_id: Mapped[str] = mapped_column(String(36), primary_key=True, default="local")
+    auto_approve_threshold: Mapped[float] = mapped_column(Float, default=0.90, nullable=False)
+    vlm_trigger_threshold: Mapped[float] = mapped_column(Float, default=0.65, nullable=False)
+    max_auto_approve_amount: Mapped[Decimal] = mapped_column(
+        Numeric(18, 2), default=Decimal("50000.00"), nullable=False
+    )
+    require_verified_vendor_for_stp: Mapped[bool] = mapped_column(
+        Boolean, default=True, nullable=False
+    )
+    require_po_match_for_stp: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    require_override_reason: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_utc_now, onupdate=_utc_now
+    )
+    updated_by: Mapped[str] = mapped_column(String(100), default="system", nullable=False)
 
 
 # Canonical names for callers that use the database design terminology. The

@@ -1,9 +1,13 @@
 export { default as AnalyticsPage } from "./Analytics";
+export { default as AuditLogPage } from "./AuditLog";
+export { default as CaseStudyPage } from "./CaseStudy";
 export { default as DashboardPage } from "./Dashboard";
 export { default as InvoiceDetailsPage } from "./InvoiceDetails";
 export { default as InvoicesPage } from "./Invoices";
 export { default as PaymentsPage } from "./Payments";
+export { default as PoliciesPage } from "./Policies";
 export { default as PurchaseOrdersPage } from "./PurchaseOrders";
 export { default as ReviewQueuePage } from "./Review";
 export { default as UploadPage } from "./Upload";
+export { default as VendorDetailPage } from "./VendorDetail";
 export { default as VendorsPage } from "./Vendors";

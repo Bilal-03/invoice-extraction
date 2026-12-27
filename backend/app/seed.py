@@ -152,6 +152,9 @@ async def seed(reset: bool = False) -> None:
                 payment_terms="30 days",
                 bank_name="HDFC Bank",
                 ifsc="HDFC0001234",
+                onboarding_status="verified",
+                verified_by="seed_admin",
+                verification_notes="GSTIN, PAN, and cancelled cheque verified.",
             ),
             Vendor(
                 tenant_id="local",
@@ -161,6 +164,9 @@ async def seed(reset: bool = False) -> None:
                 pan="ABCDE5678G",
                 address="22 Residency Road, Bengaluru, Karnataka",
                 payment_terms="15 days",
+                onboarding_status="verified",
+                verified_by="seed_admin",
+                verification_notes="Approved corporate IT vendor.",
             ),
             Vendor(
                 tenant_id="local",
@@ -169,6 +175,8 @@ async def seed(reset: bool = False) -> None:
                 gstin="07ABCDE9012H1Z8",
                 address="8 Nehru Place, New Delhi",
                 payment_terms="45 days",
+                onboarding_status="pending_verification",
+                verification_notes="Awaiting bank account verification.",
             ),
         ]
         session.add_all(vendors)

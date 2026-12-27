@@ -6,7 +6,6 @@ and human correction audit trails.
 """
 
 import asyncio
-import copy
 import csv
 import io
 import json
@@ -27,9 +26,7 @@ from fastapi.responses import FileResponse, RedirectResponse, Response, Streamin
 from sqlalchemy import delete, desc, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.adapters.ocr.base import OCREngine
 from app.adapters.storage.base import ObjectStorage
-from app.adapters.vlm.base import VLMClient
 from app.api.v1 import deps
 from app.core.compat import UTC
 from app.core.config import Settings, get_settings
@@ -38,12 +35,20 @@ from app.core.logging import get_logger
 from app.core.security import get_tenant_id, verify_auth
 from app.core.uploads import validate_upload
 from app.domain.entities import (
+    AIRun,
     AuditEntryModel,
     Document,
     DocumentEvent,
     DocumentJob,
     DocumentPreprocessingArtifact,
+    Invoice,
+    InvoiceItem,
+    InvoiceRiskFlag,
+    InvoiceTax,
+    InvoiceValidation,
     OCRToken,
+    Payment,
+    WorkflowEvent,
 )
 from app.domain.schemas import (
     AuditEntry,
@@ -57,10 +62,8 @@ from app.domain.schemas import (
     OCRTokenResponse,
     PreprocessingArtifactResponse,
 )
-from app.services.ap_service import project_document
-from app.services.corrections import audit_value
+from app.services.ap_service import apply_field_correction
 from app.services.job_service import enqueue_document
-from app.services.validation_service import ValidationService
 
 logger = get_logger(__name__)
 router = APIRouter(prefix="/documents", tags=["documents"], dependencies=[Depends(verify_auth)])
@@ -151,8 +154,6 @@ async def upload_document(
     file: UploadFile = File(...),
     db: AsyncSession = Depends(get_db_session),
     storage: ObjectStorage = Depends(deps.get_storage),
-    ocr_engine: OCREngine = Depends(deps.get_ocr_engine),
-    vlm_client: VLMClient | None = Depends(deps.get_vlm_client),
     settings: Settings = Depends(get_settings),
     tenant_id: str = Depends(get_tenant_id),
 ):
@@ -176,8 +177,6 @@ async def upload_document_batch(
     files: list[UploadFile] = File(...),
     db: AsyncSession = Depends(get_db_session),
     storage: ObjectStorage = Depends(deps.get_storage),
-    ocr_engine: OCREngine = Depends(deps.get_ocr_engine),
-    vlm_client: VLMClient | None = Depends(deps.get_vlm_client),
     settings: Settings = Depends(get_settings),
     tenant_id: str = Depends(get_tenant_id),
 ):
@@ -396,75 +395,20 @@ async def correct_field(
     if not doc or not doc.extraction_result:
         raise HTTPException(status_code=404, detail="Document or extraction not found")
 
-    allowed_paths = {
-        "invoice_number.value",
-        "invoice_date",
-        "due_date",
-        "po_reference.value",
-        "payment_terms",
-        "vendor.name.value",
-        "vendor.address.value",
-        "vendor.gstin.value",
-        "vendor.pan.value",
-        "vendor.email.value",
-        "vendor.phone.value",
-        "vendor.bank_name.value",
-        "vendor.bank_account.value",
-        "vendor.ifsc.value",
-        "buyer.name.value",
-        "buyer.address.value",
-        "buyer.billing_address.value",
-        "buyer.shipping_address.value",
-        "buyer.gstin.value",
-        "buyer.pan.value",
-        "place_of_supply",
-        "subtotal",
-        "discount_total",
-        "tax_total",
-        "shipping_amount",
-        "grand_total",
-        "currency",
-    }
-    if request.field_path not in allowed_paths:
-        raise HTTPException(status_code=400, detail=f"Field is not editable: {request.field_path}")
-
-    parts = request.field_path.split(".")
-    extraction = copy.deepcopy(doc.extraction_result)
-    current = extraction
-    for part in parts[:-1]:
-        if part not in current or current[part] is None:
-            current[part] = {"value": None, "confidence": 0.0, "source": "ocr_regex"}
-        current = current[part]
-    last_part = parts[-1]
-    server_old_value = current.get(last_part)
-    current[last_part] = request.new_value
-    if last_part == "value":
-        current["source"] = "human_corrected"
-        current["confidence"] = 1.0
+    resolved_actor = actor if actor and actor != "api_key" else "sandbox_reviewer"
     try:
-        validated = InvoiceExtraction.model_validate(extraction)
+        await apply_field_correction(
+            db,
+            doc,
+            field_path=request.field_path,
+            new_value=request.new_value,
+            actor=resolved_actor,
+            tenant_id=tenant_id,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     except Exception as exc:
         raise HTTPException(status_code=422, detail=f"Invalid corrected value: {exc}") from exc
-    validated.validation_flags = ValidationService().validate(validated)
-    doc.extraction_result = validated.model_dump(mode="json")
-    doc.overall_confidence = validated.overall_confidence
-    doc.vendor_name = validated.vendor.name.value
-    doc.grand_total = float(validated.grand_total) if validated.grand_total is not None else None
-    doc.currency = validated.currency
-
-    # Create audit entry
-    audit = AuditEntryModel(
-        document_id=document_id,
-        tenant_id=tenant_id,
-        field_path=request.field_path,
-        # The server-side extraction is the prediction used for training;
-        # the browser's old_value is advisory and may be stale.
-        old_value=audit_value(server_old_value),
-        new_value=audit_value(request.new_value) or "",
-        corrected_by=actor or request.corrected_by,
-    )
-    db.add(audit)
-    await project_document(db, doc)
 
     await db.commit()
     logger.info("field_corrected", document_id=document_id, field=request.field_path)
@@ -626,6 +570,25 @@ async def delete_document(
             detail="Document is still processing. Delete it after processing finishes.",
         )
 
+    artifacts = list(
+        await db.scalars(
+            select(DocumentPreprocessingArtifact).where(
+                DocumentPreprocessingArtifact.document_id == document_id,
+                DocumentPreprocessingArtifact.tenant_id == tenant_id,
+            )
+        )
+    )
+    for artifact in artifacts:
+        try:
+            await storage.delete(artifact.processed_file_path)
+        except Exception as exc:
+            logger.warning(
+                "document_artifact_delete_failed",
+                document_id=document_id,
+                key=artifact.processed_file_path,
+                error=str(exc),
+            )
+
     if document.file_path:
         try:
             await storage.delete(document.file_path)
@@ -635,6 +598,39 @@ async def delete_document(
                 status_code=502, detail="The source file could not be deleted"
             ) from exc
 
+    # Explicitly delete dependent AP rows so deletion works cleanly on both
+    # PostgreSQL (with cascades) and SQLite test databases (where FK enforcement
+    # may vary).
+    invoice_ids = list(
+        await db.scalars(
+            select(Invoice.id).where(
+                Invoice.document_id == document_id, Invoice.tenant_id == tenant_id
+            )
+        )
+    )
+    if invoice_ids:
+        for child_model in (
+            Payment,
+            WorkflowEvent,
+            InvoiceRiskFlag,
+            InvoiceValidation,
+            InvoiceTax,
+            InvoiceItem,
+        ):
+            await db.execute(delete(child_model).where(child_model.invoice_id.in_(invoice_ids)))
+        await db.execute(delete(AIRun).where(AIRun.invoice_id.in_(invoice_ids)))
+        await db.execute(delete(Invoice).where(Invoice.id.in_(invoice_ids)))
+
+    await db.execute(delete(AIRun).where(AIRun.document_id == document_id))
+    await db.execute(
+        delete(OCRToken).where(OCRToken.document_id == document_id, OCRToken.tenant_id == tenant_id)
+    )
+    await db.execute(
+        delete(DocumentPreprocessingArtifact).where(
+            DocumentPreprocessingArtifact.document_id == document_id,
+            DocumentPreprocessingArtifact.tenant_id == tenant_id,
+        )
+    )
     await db.execute(
         delete(AuditEntryModel).where(
             AuditEntryModel.document_id == document_id,

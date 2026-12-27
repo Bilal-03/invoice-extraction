@@ -15,6 +15,8 @@ from app.adapters.ocr.tesseract_ocr import TesseractOCR
 from app.adapters.storage.base import ObjectStorage
 from app.adapters.storage.supabase_storage import SupabaseStorage
 from app.adapters.vlm.base import VLMClient
+from app.adapters.vlm.gemini_client import GeminiVLMClient
+from app.adapters.vlm.groq_client import GroqClient
 from app.adapters.vlm.llama_cpp_client import LlamaCppVLMClient
 from app.adapters.vlm.ollama_client import OllamaVLMClient
 from app.core.config import (
@@ -69,12 +71,34 @@ def build_ocr_engine(settings: Settings) -> OCREngine:
 
 
 def build_vlm_client(settings: Settings) -> VLMClient | None:
-    if (
-        settings.pipeline_profile == PipelineProfile.DEMO_LITE
-        or not settings.vlm_enabled
-        or settings.vlm_provider == VLMProvider.NONE
-    ):
+    """Resolve the configured AI verifier / Q&A provider.
+
+    In ``auto`` mode, prefers free-tier cloud providers when API keys are set
+    (Gemini Flash -> Groq Llama 3.3), then local zero-cost servers (Ollama ->
+    llama.cpp). Falls back gracefully to deterministic rules when unset.
+    """
+    if not settings.vlm_enabled or settings.vlm_provider == VLMProvider.NONE:
         return None
+    if settings.vlm_provider == VLMProvider.AUTO:
+        if settings.gemini_api_key:
+            return GeminiVLMClient(settings.gemini_api_key, settings.gemini_model)
+        if settings.groq_api_key:
+            return GroqClient(settings.groq_api_key, settings.groq_model)
+        if settings.pipeline_profile != PipelineProfile.DEMO_LITE:
+            return OllamaVLMClient(settings.ollama_base_url, settings.ollama_model)
+        return None
+    if settings.vlm_provider == VLMProvider.GEMINI:
+        return (
+            GeminiVLMClient(settings.gemini_api_key, settings.gemini_model)
+            if settings.gemini_api_key
+            else None
+        )
+    if settings.vlm_provider == VLMProvider.GROQ:
+        return (
+            GroqClient(settings.groq_api_key, settings.groq_model)
+            if settings.groq_api_key
+            else None
+        )
     if settings.vlm_provider == VLMProvider.OLLAMA:
         return OllamaVLMClient(settings.ollama_base_url, settings.ollama_model)
     if settings.vlm_provider == VLMProvider.LLAMA_CPP:
@@ -125,7 +149,7 @@ async def get_vlm_client(
 ) -> AsyncGenerator[VLMClient | None, None]:
     """Dependency for VLM fallback client (optional)."""
     global _VLM_INSTANCE
-    if not settings.vlm_enabled:
+    if not settings.vlm_enabled or settings.vlm_provider == VLMProvider.NONE:
         yield None
         return
 

@@ -1,6 +1,11 @@
 # Invoice Intelligence Platform
 
-A full-stack accounts-payable automation platform for invoice ingestion, layout-aware OCR, structured extraction, validation, human review, audit, approvals, PO matching, payments, risk, aging, and analytics.
+> **Portfolio Prototype Note:** A sanitized, full-stack accounts-payable automation prototype recreating the AP workflow, confidence-gated routing, exception queues, vendor KYC controls, and audit framework scoped during my AI & Automation Internship at **Techpanion Solutions (Jun–Jul 2024)**. All sample records are 100% synthetic.
+
+A full-stack accounts-payable automation platform for invoice ingestion, layout-aware OCR, structured extraction, validation, policy-gated straight-through processing (STP), human review, vendor onboarding, PO matching, payments, risk scoring, immutable audit logs, and analytics.
+
+- **Zero-cost reliable hybrid live demo:** React 19/Vite SPA connects to FastAPI + Supabase Postgres/Storage (Render), with optional free-tier **Gemini Flash / Groq** cloud AI adapters (or local Ollama/llama.cpp). If the backend is sleeping or unreachable, the frontend switches gracefully into an **Interactive Sandbox** persisted in `localStorage` — no infinite spinners.
+- **Interview & evaluation docs:** See [docs/interview-prep.md](docs/interview-prep.md) and [docs/benchmarking.md](docs/benchmarking.md).
 
 For laptop development the application uses FastAPI + Supabase Postgres + Supabase Storage. The
 recommended local-full profile is PyMuPDF/OpenCV/Docling feeding PaddleOCR

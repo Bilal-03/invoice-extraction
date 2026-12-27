@@ -4,6 +4,7 @@
   "private": true,
   "scripts": {
     "dev": "vite",
+    "demo": "vite --mode demo --host 0.0.0.0",
     "build": "tsc -b && vite build",
     "preview": "vite preview",
     "lint": "eslint .",

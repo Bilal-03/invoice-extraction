@@ -1,12 +1,14 @@
 export { AgingBars } from "./AgingBars";
 export { ConfidenceBadge } from "./ConfidenceBadge";
 export { EmptyState } from "./EmptyState";
+export { ErrorState } from "./ErrorState";
 export { ExtractionEditor } from "./ExtractionEditor";
 export { InvoiceTable } from "./InvoiceTable";
 export { InvoiceUploader } from "./InvoiceUploader";
 export { InvoiceViewer } from "./InvoiceViewer";
 export { LoadingRow } from "./LoadingRow";
 export { MetricCard } from "./MetricCard";
+export { OnboardingBadge } from "./OnboardingBadge";
 export { PageHeader } from "./PageHeader";
 export { RiskBadge } from "./RiskBadge";
 export { StatusPill } from "./StatusPill";

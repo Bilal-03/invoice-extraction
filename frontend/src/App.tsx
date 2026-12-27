@@ -1,16 +1,23 @@
 import { useEffect, useState } from "react";
 import {
+  AlertTriangle,
   BarChart3,
+  BookOpenCheck,
   ClipboardCheck,
+  History,
   LayoutDashboard,
   PackageCheck,
   PanelLeft,
   Plus,
   ReceiptIndianRupee,
+  RefreshCw,
+  RotateCcw,
   Search,
+  SlidersHorizontal,
   Store,
   UploadCloud,
   WalletCards,
+  X,
 } from "lucide-react";
 import {
   Link,
@@ -19,29 +26,65 @@ import {
   Outlet,
   Route,
   Routes,
+  useLocation,
   useNavigate,
 } from "react-router-dom";
-import { apiClient, type ProviderStatus } from "./lib/api-client";
+import {
+  apiClient,
+  getDataMode,
+  probeLiveApi,
+  resetSandboxData,
+  setDataMode,
+  subscribeDataMode,
+  type DataMode,
+  type FallbackReason,
+  type InvoiceList,
+  type ProviderStatus,
+} from "./lib/api-client";
 import { Input } from "./components/ui/input";
-import DashboardPage from "./pages/Dashboard";
-import InvoiceDetailsPage from "./pages/InvoiceDetails";
-import InvoicesPage from "./pages/Invoices";
-import AnalyticsPage from "./pages/Analytics";
-import PaymentsPage from "./pages/Payments";
-import PurchaseOrdersPage from "./pages/PurchaseOrders";
-import ReviewQueuePage from "./pages/Review";
-import UploadPage from "./pages/Upload";
-import VendorsPage from "./pages/Vendors";
-import { NotFound } from "./pages/screens";
-const navItems = [
-  { to: "/dashboard", label: "Dashboard", icon: LayoutDashboard },
-  { to: "/upload", label: "Upload invoices", icon: UploadCloud },
-  { to: "/invoices", label: "Invoices", icon: ReceiptIndianRupee },
-  { to: "/review", label: "Review queue", icon: ClipboardCheck },
-  { to: "/vendors", label: "Vendors", icon: Store },
-  { to: "/purchase-orders", label: "Purchase orders", icon: PackageCheck },
-  { to: "/payments", label: "Payments", icon: WalletCards },
-  { to: "/analytics", label: "Analytics", icon: BarChart3 },
+import {
+  AnalyticsPage,
+  AuditLogPage,
+  CaseStudyPage,
+  DashboardPage,
+  InvoiceDetailsPage,
+  InvoicesPage,
+  PaymentsPage,
+  PoliciesPage,
+  PurchaseOrdersPage,
+  ReviewQueuePage,
+  UploadPage,
+  VendorDetailPage,
+  VendorsPage,
+} from "./pages";
+
+const navGroups = [
+  {
+    label: "Operations",
+    items: [
+      { to: "/dashboard", label: "Dashboard", icon: LayoutDashboard },
+      { to: "/upload", label: "Upload invoices", icon: UploadCloud },
+      { to: "/invoices", label: "Invoices", icon: ReceiptIndianRupee },
+      { to: "/review", label: "Review queue", icon: ClipboardCheck, showBadge: true },
+    ],
+  },
+  {
+    label: "Controls",
+    items: [
+      { to: "/vendors", label: "Vendors", icon: Store },
+      { to: "/purchase-orders", label: "Purchase orders", icon: PackageCheck },
+      { to: "/payments", label: "Payments", icon: WalletCards },
+      { to: "/policies", label: "Automation policies", icon: SlidersHorizontal },
+      { to: "/audit-log", label: "Audit log", icon: History },
+    ],
+  },
+  {
+    label: "Insights",
+    items: [
+      { to: "/analytics", label: "Analytics", icon: BarChart3 },
+      { to: "/case-study", label: "Case study & metrics", icon: BookOpenCheck },
+    ],
+  },
 ];
 
 export default function App() {
@@ -55,9 +98,13 @@ export default function App() {
         <Route path="/invoices/:invoiceId" element={<InvoiceDetailsPage />} />
         <Route path="/review" element={<ReviewQueuePage />} />
         <Route path="/vendors" element={<VendorsPage />} />
+        <Route path="/vendors/:vendorId" element={<VendorDetailPage />} />
         <Route path="/purchase-orders" element={<PurchaseOrdersPage />} />
         <Route path="/payments" element={<PaymentsPage />} />
+        <Route path="/policies" element={<PoliciesPage />} />
+        <Route path="/audit-log" element={<AuditLogPage />} />
         <Route path="/analytics" element={<AnalyticsPage />} />
+        <Route path="/case-study" element={<CaseStudyPage />} />
         <Route path="*" element={<NotFound />} />
       </Route>
     </Routes>
@@ -68,39 +115,225 @@ function AppShell() {
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [search, setSearch] = useState("");
   const [provider, setProvider] = useState<ProviderStatus | null>(null);
+  const [reviewCount, setReviewCount] = useState<number>(0);
+  const [modeState, setModeState] = useState<{ mode: DataMode; reason: FallbackReason }>(
+    getDataMode(),
+  );
+  const [probing, setProbing] = useState(false);
   const navigate = useNavigate();
+  const location = useLocation();
+
   useEffect(() => {
-    void apiClient.get<ProviderStatus>("/provider/status").then((response) => setProvider(response.data)).catch(() => undefined);
-  }, []);
+    const unsubscribe = subscribeDataMode((mode, reason) => setModeState({ mode, reason }));
+    void probeLiveApi().then(() => {
+      void apiClient
+        .get<ProviderStatus>("/provider/status")
+        .then((res) => setProvider(res.data))
+        .catch(() => undefined);
+    });
+    return unsubscribe;
+  }, [modeState.mode]);
+
+  useEffect(() => {
+    void apiClient
+      .get<InvoiceList>("/invoices?page_size=100")
+      .then((res) => {
+        const count = res.data.invoices.filter(
+          (i) =>
+            ["review_required", "duplicate", "on_hold"].includes(i.status) ||
+            i.risk_level === "high",
+        ).length;
+        setReviewCount(count);
+      })
+      .catch(() => undefined);
+  }, [location.pathname, modeState.mode]);
+
+  useEffect(() => {
+    if (!sidebarOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setSidebarOpen(false);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [sidebarOpen]);
+
+  const retryLive = async () => {
+    setProbing(true);
+    try {
+      await probeLiveApi(true);
+      navigate(0);
+    } finally {
+      setProbing(false);
+    }
+  };
+
+  const handleResetSandbox = () => {
+    resetSandboxData();
+    navigate(0);
+  };
+
   return (
     <div className="app-shell">
+      {sidebarOpen && (
+        <button
+          type="button"
+          className="sidebar-backdrop"
+          aria-label="Close navigation menu"
+          onClick={() => setSidebarOpen(false)}
+        />
+      )}
       <aside className={`sidebar ${sidebarOpen ? "open" : ""}`}>
         <div className="brand-lockup">
-          <img className="brand-mark" src="/brand/invoice-intelligence-mark.svg" alt="" aria-hidden="true" />
-          <div><strong>Invoice Intelligence</strong><span>AP operations console</span></div>
+          <img
+            className="brand-mark"
+            src="/brand/invoice-intelligence-mark.svg"
+            alt=""
+            aria-hidden="true"
+          />
+          <div>
+            <strong>Invoice Intelligence</strong>
+            <span>AP automation prototype</span>
+          </div>
+          <button
+            type="button"
+            className="icon-button mobile-drawer-close"
+            onClick={() => setSidebarOpen(false)}
+            aria-label="Close navigation"
+          >
+            <X size={18} />
+          </button>
         </div>
-        <div className="sidebar-label">Workspace</div>
         <nav className="nav-list">
-          {navItems.map(({ to, label, icon: Icon }) => (
-            <NavLink key={to} to={to} onClick={() => setSidebarOpen(false)} className={({ isActive }) => `nav-link ${isActive ? "active" : ""}`}>
-              <Icon size={17} strokeWidth={1.8} /><span>{label}</span>
-              {label === "Review queue" && <span className="nav-dot" />}
-            </NavLink>
+          {navGroups.map((group) => (
+            <div key={group.label} className="nav-group">
+              <div className="sidebar-label">{group.label}</div>
+              {group.items.map(({ to, label, icon: Icon, showBadge }) => (
+                <NavLink
+                  key={to}
+                  to={to}
+                  onClick={() => setSidebarOpen(false)}
+                  className={({ isActive }) => `nav-link ${isActive ? "active" : ""}`}
+                >
+                  <Icon size={17} strokeWidth={1.8} />
+                  <span>{label}</span>
+                  {showBadge && reviewCount > 0 && (
+                    <span className="nav-count" aria-label={`${reviewCount} items needing review`}>
+                      {reviewCount}
+                    </span>
+                  )}
+                </NavLink>
+              ))}
+            </div>
           ))}
         </nav>
         <div className="sidebar-bottom">
-          <div className="provider-card"><span className={`live-dot ${provider?.available ? "available" : ""}`} /><div><strong>{provider?.active_provider || "Deterministic OCR + rules"}</strong><small>{provider?.message || "Local AI optional · zero-cost default"}</small></div></div>
-          <div className="workspace-user"><span className="avatar">AP</span><div><strong>AP workspace</strong><small>Single-tenant ledger</small></div></div>
+          <div className="provider-card">
+            <span className={`live-dot ${provider?.available ? "available" : ""}`} />
+            <div>
+              <strong>{provider?.active_provider || "Deterministic OCR + rules"}</strong>
+              <small>{provider?.message || "Free-tier AI optional · synthetic data"}</small>
+            </div>
+          </div>
+          <div className="workspace-user">
+            <span className="avatar">BC</span>
+            <div>
+              <strong>Techpanion rebuild</strong>
+              <small>Portfolio prototype · v2</small>
+            </div>
+          </div>
         </div>
       </aside>
       <main className="main-area">
         <header className="topbar">
-          <button className="icon-button mobile-menu" onClick={() => setSidebarOpen(!sidebarOpen)} aria-label="Toggle navigation"><PanelLeft size={19} /></button>
-          <div className="topbar-search"><Search size={16} /><Input className="topbar-input" value={search} onChange={(event) => setSearch(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter" && search.trim()) navigate(`/invoices?search=${encodeURIComponent(search.trim())}`); }} placeholder="Search invoices, vendors, GSTINs…" /><kbd>⌘ K</kbd></div>
-          <div className="topbar-actions"><span className="environment-tag"><i /> local workspace</span><Link className="primary-button compact" to="/upload"><Plus size={15} /> New invoice</Link></div>
+          <button
+            type="button"
+            className="icon-button mobile-menu"
+            onClick={() => setSidebarOpen(!sidebarOpen)}
+            aria-label="Toggle navigation"
+          >
+            <PanelLeft size={19} />
+          </button>
+          <div className="topbar-search">
+            <Search size={16} />
+            <Input
+              className="topbar-input"
+              value={search}
+              onChange={(event) => setSearch(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === "Enter" && search.trim()) {
+                  navigate(`/invoices?search=${encodeURIComponent(search.trim())}`);
+                }
+              }}
+              placeholder="Search invoices, vendors, GSTINs…"
+            />
+            <kbd>⌘ K</kbd>
+          </div>
+          <div className="topbar-actions">
+            <button
+              type="button"
+              className={`environment-tag mode-pill ${modeState.mode}`}
+              onClick={() =>
+                modeState.mode === "live" ? setDataMode("sandbox", "manual") : void retryLive()
+              }
+              title="Switch between Live API and Interactive Sandbox"
+            >
+              <i /> {modeState.mode === "live" ? "Live API" : "Interactive Sandbox"}
+            </button>
+            <Link
+              className="primary-button compact"
+              to="/upload"
+              aria-label="Upload new invoice"
+            >
+              <Plus size={15} /> <span>New invoice</span>
+            </Link>
+          </div>
         </header>
-        <div className="page-wrap"><Outlet /></div>
+
+        {modeState.mode === "sandbox" && (
+          <div className="mode-banner" role="status">
+            <span>
+              <strong>Interactive Sandbox</strong> ·{" "}
+              {modeState.reason === "unreachable"
+                ? "Live backend is sleeping or unreachable — switched cleanly to synthetic data persisted in your browser."
+                : "Running on synthetic Indian GST invoices recreating the Techpanion AP workflow."}
+            </span>
+            <div className="mode-banner-actions">
+              <button
+                type="button"
+                className="secondary-button tiny"
+                onClick={() => void retryLive()}
+                disabled={probing}
+              >
+                <RefreshCw size={12} className={probing ? "spin" : ""} /> Retry live
+              </button>
+              <button
+                type="button"
+                className="secondary-button tiny"
+                onClick={handleResetSandbox}
+              >
+                <RotateCcw size={12} /> Reset data
+              </button>
+            </div>
+          </div>
+        )}
+
+        <div className="page-wrap">
+          <Outlet />
+        </div>
       </main>
+    </div>
+  );
+}
+
+function NotFound() {
+  return (
+    <div className="empty-state page-empty">
+      <AlertTriangle size={28} />
+      <h3>Page not found</h3>
+      <p>That AP workspace route does not exist.</p>
+      <Link className="primary-button" to="/dashboard">
+        Back to dashboard
+      </Link>
     </div>
   );
 }

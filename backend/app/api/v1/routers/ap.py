@@ -2,14 +2,14 @@
 
 from __future__ import annotations
 
-import copy
 import csv
 import io
 import json
 import math
 import re
-from datetime import date
+from datetime import date, datetime
 from decimal import Decimal
+from pathlib import Path
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile, status
 from fastapi.responses import Response
@@ -17,6 +17,7 @@ from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.v1 import deps
+from app.core.compat import UTC
 from app.core.config import Settings, get_settings
 from app.core.database import get_db_session
 from app.core.security import get_tenant_id, verify_auth
@@ -32,12 +33,15 @@ from app.domain.entities import (
     PurchaseOrderItem,
     Vendor,
     WorkflowEvent,
+    WorkspacePolicy,
 )
 from app.domain.schemas import (
     AgingBucket,
     APAnalyticsResponse,
     APDashboardSummary,
     AuditEntry,
+    AuditLogFeedItem,
+    AuditLogFeedResponse,
     DocumentStatus,
     GoodsReceiptCreateRequest,
     GoodsReceiptResponse,
@@ -57,6 +61,8 @@ from app.domain.schemas import (
     PaymentDueResponse,
     PaymentResponse,
     PaymentStatus,
+    PolicySimulationRequest,
+    PolicySimulationResponse,
     ProviderStatusResponse,
     PurchaseOrderCreateRequest,
     PurchaseOrderResponse,
@@ -67,25 +73,40 @@ from app.domain.schemas import (
     VendorCreateRequest,
     VendorDetailResponse,
     VendorInvoiceSummary,
+    VendorOnboardingStatus,
+    VendorOnboardingUpdateRequest,
     VendorResponse,
     VolumePoint,
     WorkflowEventResponse,
+    WorkspacePolicyResponse,
+    WorkspacePolicyUpdateRequest,
 )
 from app.services.ap_service import (
+    OverrideReasonRequiredError,
     WorkflowError,
+    apply_field_correction,
     apply_workflow_action,
     dashboard_summary,
     decimal_value,
     get_invoice_bundle,
+    get_invoice_bundles,
+    get_or_create_policy,
     normalize_text,
     parse_date,
-    project_document,
     record_payment,
+    simulate_policy,
 )
-from app.services.corrections import audit_value
 from app.services.invoice_assistant import answer_invoice_question
 
 router = APIRouter(prefix="", tags=["accounts-payable"], dependencies=[Depends(verify_auth)])
+
+
+def _resolve_actor(auth_actor: str | None) -> str:
+    if auth_actor and auth_actor != "api_key":
+        return auth_actor
+    if auth_actor == "api_key":
+        return "api_client"
+    return "sandbox_reviewer"
 
 
 def _vendor_response(vendor: Vendor | None) -> VendorResponse | None:
@@ -104,6 +125,12 @@ def _vendor_response(vendor: Vendor | None) -> VendorResponse | None:
         bank_account=vendor.bank_account,
         ifsc=vendor.ifsc,
         payment_terms=vendor.payment_terms,
+        onboarding_status=VendorOnboardingStatus(
+            vendor.onboarding_status or VendorOnboardingStatus.PENDING_VERIFICATION.value
+        ),
+        verification_notes=vendor.verification_notes,
+        verified_at=vendor.verified_at,
+        verified_by=vendor.verified_by,
         created_at=vendor.created_at,
     )
 
@@ -133,6 +160,11 @@ def _invoice_response(bundle: dict) -> InvoiceResponse:
         processing_status=DocumentStatus(document.status) if document else None,
         status=InvoiceStatus(invoice.status),
         review_reason=invoice.review_reason,
+        routing_reason=invoice.routing_reason,
+        auto_approved=bool(invoice.auto_approved),
+        assigned_to=invoice.assigned_to,
+        review_started_at=invoice.review_started_at,
+        reviewed_at=invoice.reviewed_at,
         invoice_number=invoice.invoice_number,
         duplicate_fingerprint=invoice.duplicate_fingerprint,
         invoice_date=invoice.invoice_date.isoformat() if invoice.invoice_date else None,
@@ -239,6 +271,8 @@ def _invoice_response(bundle: dict) -> InvoiceResponse:
                 to_status=event.to_status,
                 actor=event.actor,
                 comment=event.comment,
+                override_reason=event.override_reason,
+                metadata_json=event.metadata_json or {},
                 created_at=event.created_at,
             )
             for event in bundle["workflow"]
@@ -457,11 +491,8 @@ async def get_risk_queue(
             .order_by(Invoice.risk_score.desc(), Invoice.created_at.desc())
         )
     )
-    responses = []
-    for invoice in invoices:
-        bundle = await get_invoice_bundle(db, invoice.id, tenant_id)
-        if bundle:
-            responses.append(_invoice_response(bundle))
+    bundles = await get_invoice_bundles(db, invoices, tenant_id)
+    responses = [_invoice_response(bundle) for bundle in bundles]
     return InvoiceListResponse(
         invoices=responses,
         total=len(responses),
@@ -558,8 +589,8 @@ async def export_invoices(
     if status_filter:
         query = query.where(Invoice.status == status_filter)
     invoices = list(await db.scalars(query))
-    bundles = [await get_invoice_bundle(db, invoice.id, tenant_id) for invoice in invoices]
-    responses = [_invoice_response(bundle) for bundle in bundles if bundle]
+    bundles = await get_invoice_bundles(db, invoices, tenant_id)
+    responses = [_invoice_response(bundle) for bundle in bundles]
     return _serialize_invoice_export(responses, format, "invoices")
 
 
@@ -634,11 +665,8 @@ async def list_invoices(
             .limit(page_size)
         )
     )
-    responses = []
-    for invoice in invoices:
-        bundle = await get_invoice_bundle(db, invoice.id, tenant_id)
-        if bundle:
-            responses.append(_invoice_response(bundle))
+    bundles = await get_invoice_bundles(db, invoices, tenant_id)
+    responses = [_invoice_response(bundle) for bundle in bundles]
     return InvoiceListResponse(
         invoices=responses,
         total=total,
@@ -723,6 +751,7 @@ async def invoice_action(
     invoice_id: str,
     request: InvoiceActionRequest,
     db: AsyncSession = Depends(get_db_session),
+    auth_actor: str | None = Depends(verify_auth),
     tenant_id: str = Depends(get_tenant_id),
 ):
     invoice = await _require_invoice(db, invoice_id, tenant_id)
@@ -731,13 +760,29 @@ async def invoice_action(
             db,
             invoice,
             request.action,
-            actor=request.actor,
+            actor=_resolve_actor(auth_actor),
             comment=request.comment,
             override=request.override,
         )
+    except OverrideReasonRequiredError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     except WorkflowError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     await db.commit()
+    bundle = await get_invoice_bundle(db, invoice_id, tenant_id)
+    return _invoice_response(bundle)
+
+
+@router.post("/invoices/{invoice_id}/review-start", response_model=InvoiceResponse)
+async def mark_invoice_review_started(
+    invoice_id: str,
+    db: AsyncSession = Depends(get_db_session),
+    tenant_id: str = Depends(get_tenant_id),
+):
+    invoice = await _require_invoice(db, invoice_id, tenant_id)
+    if invoice.status == InvoiceStatus.REVIEW_REQUIRED.value and invoice.review_started_at is None:
+        invoice.review_started_at = datetime.now(UTC)
+        await db.commit()
     bundle = await get_invoice_bundle(db, invoice_id, tenant_id)
     return _invoice_response(bundle)
 
@@ -747,6 +792,7 @@ async def update_invoice_field(
     invoice_id: str,
     request: InvoiceFieldUpdateRequest,
     db: AsyncSession = Depends(get_db_session),
+    auth_actor: str | None = Depends(verify_auth),
     tenant_id: str = Depends(get_tenant_id),
 ):
     invoice = await _require_invoice(db, invoice_id, tenant_id)
@@ -755,73 +801,19 @@ async def update_invoice_field(
     )
     if document is None or not document.extraction_result:
         raise HTTPException(status_code=409, detail="Invoice has no extraction payload to edit")
-    allowed = {
-        "invoice_number.value",
-        "invoice_date",
-        "due_date",
-        "po_reference.value",
-        "payment_terms",
-        "vendor.name.value",
-        "vendor.address.value",
-        "vendor.gstin.value",
-        "vendor.pan.value",
-        "vendor.email.value",
-        "vendor.phone.value",
-        "vendor.bank_name.value",
-        "vendor.bank_account.value",
-        "vendor.ifsc.value",
-        "buyer.name.value",
-        "buyer.address.value",
-        "buyer.billing_address.value",
-        "buyer.shipping_address.value",
-        "buyer.gstin.value",
-        "buyer.pan.value",
-        "place_of_supply",
-        "subtotal",
-        "discount_total",
-        "tax_total",
-        "grand_total",
-        "currency",
-    }
-    if request.field_path not in allowed:
-        raise HTTPException(status_code=400, detail=f"Field is not editable: {request.field_path}")
-    from app.domain.schemas import InvoiceExtraction
-
-    extraction_payload = copy.deepcopy(document.extraction_result)
-    current = extraction_payload
-    parts = request.field_path.split(".")
-    for part in parts[:-1]:
-        if current.get(part) is None:
-            current[part] = {"value": None, "confidence": 0.0, "source": "ocr_regex"}
-        current = current[part]
-    server_old_value = current.get(parts[-1])
-    current[parts[-1]] = request.new_value
-    if parts[-1] == "value":
-        current["source"] = "human_corrected"
-        current["confidence"] = 1.0
     try:
-        validated = InvoiceExtraction.model_validate(extraction_payload)
+        await apply_field_correction(
+            db,
+            document,
+            field_path=request.field_path,
+            new_value=request.new_value,
+            actor=_resolve_actor(auth_actor),
+            tenant_id=tenant_id,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     except Exception as exc:
         raise HTTPException(status_code=422, detail=f"Invalid corrected value: {exc}") from exc
-    audit = AuditEntryModel(
-        document_id=document.id,
-        tenant_id=tenant_id,
-        field_path=request.field_path,
-        # The stored extraction, not a browser payload, is the prediction
-        # used for future training examples.
-        old_value=audit_value(server_old_value),
-        new_value=audit_value(request.new_value) or "",
-        corrected_by=request.corrected_by,
-    )
-    db.add(audit)
-    document.extraction_result = validated.model_dump(mode="json")
-    document.overall_confidence = validated.overall_confidence
-    document.vendor_name = validated.vendor.name.value
-    document.grand_total = (
-        float(validated.grand_total) if validated.grand_total is not None else None
-    )
-    document.currency = validated.currency
-    await project_document(db, document)
     await db.commit()
     bundle = await get_invoice_bundle(db, invoice_id, tenant_id)
     return _invoice_response(bundle)
@@ -832,6 +824,7 @@ async def add_invoice_payment(
     invoice_id: str,
     request: PaymentCreateRequest,
     db: AsyncSession = Depends(get_db_session),
+    auth_actor: str | None = Depends(verify_auth),
     tenant_id: str = Depends(get_tenant_id),
 ):
     invoice = await _require_invoice(db, invoice_id, tenant_id)
@@ -847,7 +840,7 @@ async def add_invoice_payment(
             method=request.method,
             reference=request.reference,
             notes=request.notes,
-            actor=request.actor,
+            actor=_resolve_actor(auth_actor),
         )
     except WorkflowError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
@@ -866,18 +859,18 @@ async def list_payments(
     if overdue:
         query = query.where(Invoice.due_date < date.today())
     invoices = list(await db.scalars(query.order_by(Invoice.due_date)))
+    vendor_ids = list({inv.vendor_id for inv in invoices if inv.vendor_id})
+    vendors_by_id: dict[str, str] = {}
+    if vendor_ids:
+        rows = await db.execute(select(Vendor.id, Vendor.name).where(Vendor.id.in_(vendor_ids)))
+        vendors_by_id = {row.id: row.name for row in rows}
     output = []
     for invoice in invoices:
-        vendor = (
-            await db.scalar(select(Vendor).where(Vendor.id == invoice.vendor_id))
-            if invoice.vendor_id
-            else None
-        )
         output.append(
             {
                 "invoice_id": invoice.id,
                 "invoice_number": invoice.invoice_number,
-                "vendor": vendor.name if vendor else None,
+                "vendor": vendors_by_id.get(invoice.vendor_id) if invoice.vendor_id else None,
                 "due_date": invoice.due_date.isoformat() if invoice.due_date else None,
                 "grand_total": invoice.grand_total,
                 "outstanding_amount": invoice.outstanding_amount,
@@ -899,6 +892,11 @@ async def export_payments(
     if overdue:
         query = query.where(Invoice.due_date < date.today())
     invoices = list(await db.scalars(query.order_by(Invoice.due_date)))
+    vendor_ids = list({inv.vendor_id for inv in invoices if inv.vendor_id})
+    vendors_by_id: dict[str, str] = {}
+    if vendor_ids:
+        rows = await db.execute(select(Vendor.id, Vendor.name).where(Vendor.id.in_(vendor_ids)))
+        vendors_by_id = {row.id: row.name for row in rows}
     rows = [
         [
             "invoice_number",
@@ -912,14 +910,9 @@ async def export_payments(
     ]
     records = []
     for invoice in invoices:
-        vendor = (
-            await db.scalar(select(Vendor).where(Vendor.id == invoice.vendor_id))
-            if invoice.vendor_id
-            else None
-        )
         record = {
             "invoice_number": invoice.invoice_number,
-            "vendor": vendor.name if vendor else None,
+            "vendor": vendors_by_id.get(invoice.vendor_id) if invoice.vendor_id else None,
             "due_date": invoice.due_date.isoformat() if invoice.due_date else None,
             "grand_total": invoice.grand_total,
             "outstanding_amount": invoice.outstanding_amount,
@@ -1004,6 +997,7 @@ async def invoice_workflow_events(
 @router.get("/vendors", response_model=list[VendorResponse])
 async def list_vendors(
     search: str | None = None,
+    onboarding_status: str | None = None,
     db: AsyncSession = Depends(get_db_session),
     tenant_id: str = Depends(get_tenant_id),
 ):
@@ -1012,33 +1006,68 @@ async def list_vendors(
         query = query.where(
             or_(Vendor.name.ilike(f"%{search}%"), Vendor.gstin.ilike(f"%{search}%"))
         )
+    if onboarding_status:
+        query = query.where(Vendor.onboarding_status == onboarding_status)
     vendors = list(await db.scalars(query))
+    vendor_ids = [vendor.id for vendor in vendors]
+    metrics_by_id: dict[str, tuple[int, Decimal, Decimal]] = {}
+    if vendor_ids:
+        agg_rows = await db.execute(
+            select(
+                Invoice.vendor_id,
+                func.count(Invoice.id).label("cnt"),
+                func.coalesce(func.sum(Invoice.grand_total), 0).label("spend"),
+                func.coalesce(func.sum(Invoice.outstanding_amount), 0).label("outstanding"),
+            )
+            .where(Invoice.vendor_id.in_(vendor_ids), Invoice.tenant_id == tenant_id)
+            .group_by(Invoice.vendor_id)
+        )
+        metrics_by_id = {
+            row.vendor_id: (
+                int(row.cnt or 0),
+                decimal_value(row.spend),
+                decimal_value(row.outstanding),
+            )
+            for row in agg_rows
+        }
     output = []
     for vendor in vendors:
-        count = (
-            await db.scalar(
-                select(func.count(Invoice.id)).where(
-                    Invoice.vendor_id == vendor.id, Invoice.tenant_id == tenant_id
-                )
-            )
-            or 0
-        )
-        spend = await db.scalar(
-            select(func.coalesce(func.sum(Invoice.grand_total), 0)).where(
-                Invoice.vendor_id == vendor.id, Invoice.tenant_id == tenant_id
-            )
-        )
-        outstanding = await db.scalar(
-            select(func.coalesce(func.sum(Invoice.outstanding_amount), 0)).where(
-                Invoice.vendor_id == vendor.id, Invoice.tenant_id == tenant_id
-            )
-        )
         item = _vendor_response(vendor)
-        item.invoice_count = count
-        item.total_spend = decimal_value(spend)
-        item.outstanding = decimal_value(outstanding)
+        assert item is not None
+        cnt, spend, outstanding = metrics_by_id.get(vendor.id, (0, Decimal("0"), Decimal("0")))
+        item.invoice_count = cnt
+        item.total_spend = spend
+        item.outstanding = outstanding
         output.append(item)
     return output
+
+
+@router.patch("/vendors/{vendor_id}/onboarding", response_model=VendorResponse)
+async def update_vendor_onboarding(
+    vendor_id: str,
+    request: VendorOnboardingUpdateRequest,
+    db: AsyncSession = Depends(get_db_session),
+    auth_actor: str | None = Depends(verify_auth),
+    tenant_id: str = Depends(get_tenant_id),
+):
+    vendor = await db.scalar(
+        select(Vendor).where(Vendor.id == vendor_id, Vendor.tenant_id == tenant_id)
+    )
+    if vendor is None:
+        raise HTTPException(status_code=404, detail="Vendor not found")
+    actor = _resolve_actor(auth_actor)
+    vendor.onboarding_status = request.onboarding_status.value
+    vendor.verification_notes = request.verification_notes
+    if request.onboarding_status == VendorOnboardingStatus.VERIFIED:
+        vendor.verified_at = datetime.now(UTC)
+        vendor.verified_by = actor
+    else:
+        vendor.verified_at = None
+        vendor.verified_by = None
+    await db.commit()
+    item = _vendor_response(vendor)
+    assert item is not None
+    return item
 
 
 @router.get("/vendors/{vendor_id}", response_model=VendorDetailResponse)
@@ -1433,3 +1462,238 @@ async def create_goods_receipt(
         notes=receipt.notes,
         created_at=receipt.created_at,
     )
+
+
+# ── Policies, STP simulation, immutable audit feed, and benchmarks ──
+
+
+def _policy_response(policy: WorkspacePolicy) -> WorkspacePolicyResponse:
+    return WorkspacePolicyResponse(
+        tenant_id=policy.tenant_id,
+        auto_approve_threshold=policy.auto_approve_threshold,
+        vlm_trigger_threshold=policy.vlm_trigger_threshold,
+        max_auto_approve_amount=policy.max_auto_approve_amount,
+        require_verified_vendor_for_stp=bool(policy.require_verified_vendor_for_stp),
+        require_po_match_for_stp=bool(policy.require_po_match_for_stp),
+        require_override_reason=bool(policy.require_override_reason),
+        updated_at=policy.updated_at,
+        updated_by=policy.updated_by,
+    )
+
+
+@router.get("/policies", response_model=WorkspacePolicyResponse)
+async def get_policies(
+    db: AsyncSession = Depends(get_db_session),
+    tenant_id: str = Depends(get_tenant_id),
+):
+    policy = await get_or_create_policy(db, tenant_id)
+    await db.commit()
+    return _policy_response(policy)
+
+
+@router.patch("/policies", response_model=WorkspacePolicyResponse)
+async def update_policies(
+    request: WorkspacePolicyUpdateRequest,
+    db: AsyncSession = Depends(get_db_session),
+    auth_actor: str | None = Depends(verify_auth),
+    tenant_id: str = Depends(get_tenant_id),
+):
+    policy = await get_or_create_policy(db, tenant_id)
+    updates = request.model_dump(exclude_none=True)
+    for field_name, value in updates.items():
+        setattr(policy, field_name, value)
+    policy.updated_by = _resolve_actor(auth_actor)
+    await db.commit()
+    return _policy_response(policy)
+
+
+@router.post("/policies/simulate", response_model=PolicySimulationResponse)
+async def run_policy_simulation(
+    request: PolicySimulationRequest,
+    db: AsyncSession = Depends(get_db_session),
+    tenant_id: str = Depends(get_tenant_id),
+):
+    return await simulate_policy(db, tenant_id, request)
+
+
+async def _collect_audit_feed(
+    db: AsyncSession,
+    tenant_id: str,
+    *,
+    kind: str | None = None,
+    override_only: bool = False,
+    actor: str | None = None,
+    limit: int = 200,
+) -> AuditLogFeedResponse:
+    invoices = list(await db.scalars(select(Invoice).where(Invoice.tenant_id == tenant_id)))
+    vendor_ids = list({inv.vendor_id for inv in invoices if inv.vendor_id})
+    vendors_by_id: dict[str, str] = {}
+    if vendor_ids:
+        rows = await db.execute(select(Vendor.id, Vendor.name).where(Vendor.id.in_(vendor_ids)))
+        vendors_by_id = {row.id: row.name for row in rows}
+    inv_by_id = {inv.id: inv for inv in invoices}
+    inv_by_doc = {inv.document_id: inv for inv in invoices}
+
+    items: list[AuditLogFeedItem] = []
+    override_count = 0
+    correction_count = 0
+
+    if kind in (None, "", "workflow"):
+        wf_rows = list(
+            await db.scalars(
+                select(WorkflowEvent)
+                .where(WorkflowEvent.tenant_id == tenant_id)
+                .order_by(WorkflowEvent.created_at.desc())
+                .limit(limit)
+            )
+        )
+        for ev in wf_rows:
+            if ev.override_reason:
+                override_count += 1
+            if override_only and not ev.override_reason:
+                continue
+            if actor and actor.casefold() not in ev.actor.casefold():
+                continue
+            inv = inv_by_id.get(ev.invoice_id)
+            items.append(
+                AuditLogFeedItem(
+                    id=ev.id,
+                    invoice_id=ev.invoice_id,
+                    invoice_number=inv.invoice_number if inv else None,
+                    vendor_name=(
+                        vendors_by_id.get(inv.vendor_id) if inv and inv.vendor_id else None
+                    ),
+                    kind="workflow",
+                    action=ev.action,
+                    from_status=ev.from_status,
+                    to_status=ev.to_status,
+                    actor=ev.actor,
+                    comment=ev.comment,
+                    override_reason=ev.override_reason,
+                    created_at=ev.created_at,
+                )
+            )
+
+    if kind in (None, "", "field_correction") and not override_only:
+        corr_rows = list(
+            await db.scalars(
+                select(AuditEntryModel)
+                .where(AuditEntryModel.tenant_id == tenant_id)
+                .order_by(AuditEntryModel.timestamp.desc())
+                .limit(limit)
+            )
+        )
+        correction_count = len(corr_rows)
+        for entry in corr_rows:
+            if actor and actor.casefold() not in entry.corrected_by.casefold():
+                continue
+            inv = inv_by_doc.get(entry.document_id)
+            items.append(
+                AuditLogFeedItem(
+                    id=entry.id,
+                    invoice_id=inv.id if inv else None,
+                    invoice_number=inv.invoice_number if inv else None,
+                    vendor_name=(
+                        vendors_by_id.get(inv.vendor_id) if inv and inv.vendor_id else None
+                    ),
+                    kind="field_correction",
+                    action="field_corrected",
+                    actor=entry.corrected_by,
+                    field_path=entry.field_path,
+                    old_value=entry.old_value,
+                    new_value=entry.new_value,
+                    created_at=entry.timestamp,
+                )
+            )
+
+    items.sort(key=lambda item: item.created_at, reverse=True)
+    items = items[:limit]
+    return AuditLogFeedResponse(
+        items=items,
+        total=len(items),
+        override_count=override_count,
+        correction_count=correction_count,
+    )
+
+
+@router.get("/audit-logs", response_model=AuditLogFeedResponse)
+async def list_audit_logs(
+    kind: str | None = Query(None, pattern="^(workflow|field_correction)$"),
+    override_only: bool = False,
+    actor: str | None = None,
+    limit: int = Query(200, ge=1, le=500),
+    db: AsyncSession = Depends(get_db_session),
+    tenant_id: str = Depends(get_tenant_id),
+):
+    return await _collect_audit_feed(
+        db, tenant_id, kind=kind, override_only=override_only, actor=actor, limit=limit
+    )
+
+
+@router.get("/audit-logs/export")
+async def export_audit_logs(
+    format: str = Query("csv", pattern="^(csv|json)$"),
+    db: AsyncSession = Depends(get_db_session),
+    tenant_id: str = Depends(get_tenant_id),
+):
+    feed = await _collect_audit_feed(db, tenant_id, limit=500)
+    if format == "json":
+        return Response(
+            feed.model_dump_json(indent=2),
+            media_type="application/json",
+            headers={"Content-Disposition": "attachment; filename=audit-logs.json"},
+        )
+    output = io.StringIO(newline="")
+    writer = csv.writer(output)
+    writer.writerow(
+        [
+            "timestamp",
+            "kind",
+            "invoice_number",
+            "vendor",
+            "action",
+            "from_status",
+            "to_status",
+            "actor",
+            "field_path",
+            "old_value",
+            "new_value",
+            "override_reason",
+            "comment",
+        ]
+    )
+    for item in feed.items:
+        writer.writerow(
+            [
+                item.created_at.isoformat(),
+                item.kind,
+                item.invoice_number or "",
+                item.vendor_name or "",
+                item.action,
+                item.from_status or "",
+                item.to_status or "",
+                item.actor,
+                item.field_path or "",
+                item.old_value or "",
+                item.new_value or "",
+                item.override_reason or "",
+                item.comment or "",
+            ]
+        )
+    return Response(
+        output.getvalue(),
+        media_type="text/csv",
+        headers={"Content-Disposition": "attachment; filename=audit-logs.csv"},
+    )
+
+
+@router.get("/benchmarks/latest")
+async def get_latest_benchmark():
+    """Return the latest reproducible evaluation report generated by eval.run_benchmark."""
+    report_path = Path(__file__).resolve().parents[4] / "eval" / "results" / "metrics.json"
+    if not report_path.exists():
+        raise HTTPException(
+            status_code=404,
+            detail="No benchmark report has been generated yet. Run python -m eval.run_benchmark.",
+        )
+    return json.loads(report_path.read_text(encoding="utf-8"))

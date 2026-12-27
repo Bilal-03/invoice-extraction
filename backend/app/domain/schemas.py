@@ -61,6 +61,12 @@ class PaymentStatus(StrEnum):
     VOID = "void"
 
 
+class VendorOnboardingStatus(StrEnum):
+    PENDING_VERIFICATION = "pending_verification"
+    VERIFIED = "verified"
+    BLOCKED = "blocked"
+
+
 class WorkflowAction(StrEnum):
     APPROVE = "approve"
     REJECT = "reject"
@@ -673,10 +679,19 @@ class VendorResponse(BaseModel):
     bank_account: str | None = None
     ifsc: str | None = None
     payment_terms: str | None = None
+    onboarding_status: VendorOnboardingStatus = VendorOnboardingStatus.PENDING_VERIFICATION
+    verification_notes: str | None = None
+    verified_at: datetime | None = None
+    verified_by: str | None = None
     invoice_count: int = 0
     total_spend: Decimal = Decimal("0.00")
     outstanding: Decimal = Decimal("0.00")
     created_at: datetime | None = None
+
+
+class VendorOnboardingUpdateRequest(BaseModel):
+    onboarding_status: VendorOnboardingStatus
+    verification_notes: str | None = Field(default=None, max_length=1000)
 
 
 class VendorCreateRequest(BaseModel):
@@ -761,6 +776,8 @@ class WorkflowEventResponse(BaseModel):
     to_status: InvoiceStatus
     actor: str
     comment: str | None = None
+    override_reason: str | None = None
+    metadata_json: dict = Field(default_factory=dict)
     created_at: datetime | None = None
 
 
@@ -874,6 +891,11 @@ class InvoiceResponse(BaseModel):
     processing_status: DocumentStatus | None = None
     status: InvoiceStatus
     review_reason: str | None = None
+    routing_reason: str | None = None
+    auto_approved: bool = False
+    assigned_to: str | None = None
+    review_started_at: datetime | None = None
+    reviewed_at: datetime | None = None
     invoice_number: str | None = None
     duplicate_fingerprint: str | None = None
     invoice_date: str | None = None
@@ -947,11 +969,14 @@ class APDashboardSummary(BaseModel):
     rejected_invoices: int = 0
     duplicate_invoices: int = 0
     on_hold_invoices: int = 0
+    auto_approved_count: int = 0
+    stp_rate: float = 0.0
     outstanding_total: Decimal = Decimal("0.00")
     due_this_week: Decimal = Decimal("0.00")
     overdue_total: Decimal = Decimal("0.00")
     high_risk_count: int = 0
     average_confidence: float = 0.0
+    avg_review_seconds: float = 0.0
     total_tax: Decimal = Decimal("0.00")
     aging: list[AgingBucket] = Field(default_factory=list)
 
@@ -996,3 +1021,76 @@ class ImportResult(BaseModel):
     accepted: int
     rejected: int
     errors: list[str] = Field(default_factory=list)
+
+
+class WorkspacePolicyResponse(BaseModel):
+    tenant_id: str = "local"
+    auto_approve_threshold: float = Field(default=0.90, ge=0.50, le=0.99)
+    vlm_trigger_threshold: float = Field(default=0.65, ge=0.30, le=0.95)
+    max_auto_approve_amount: Decimal = Field(default=Decimal("50000.00"), ge=0)
+    require_verified_vendor_for_stp: bool = True
+    require_po_match_for_stp: bool = False
+    require_override_reason: bool = True
+    updated_at: datetime | None = None
+    updated_by: str = "system"
+
+
+class WorkspacePolicyUpdateRequest(BaseModel):
+    auto_approve_threshold: float | None = Field(default=None, ge=0.50, le=0.99)
+    vlm_trigger_threshold: float | None = Field(default=None, ge=0.30, le=0.95)
+    max_auto_approve_amount: Decimal | None = Field(default=None, ge=0)
+    require_verified_vendor_for_stp: bool | None = None
+    require_po_match_for_stp: bool | None = None
+    require_override_reason: bool | None = None
+
+
+class PolicySimulationRequest(BaseModel):
+    auto_approve_threshold: float = Field(default=0.90, ge=0.50, le=0.99)
+    max_auto_approve_amount: Decimal = Field(default=Decimal("50000.00"), ge=0)
+    require_verified_vendor_for_stp: bool = True
+    require_po_match_for_stp: bool = False
+
+
+class PolicySimulationPoint(BaseModel):
+    threshold: float
+    stp_count: int
+    review_count: int
+    stp_rate: float
+    review_rate: float
+    blocked_risk_count: int
+    risk_leakage_count: int
+
+
+class PolicySimulationResponse(BaseModel):
+    total_invoices: int
+    active_stp_count: int
+    active_review_count: int
+    active_stp_rate: float
+    active_risk_leakage_count: int
+    estimated_time_saved_pct: float
+    curve: list[PolicySimulationPoint] = Field(default_factory=list)
+
+
+class AuditLogFeedItem(BaseModel):
+    id: str
+    invoice_id: str | None = None
+    invoice_number: str | None = None
+    vendor_name: str | None = None
+    kind: Literal["workflow", "field_correction"] = "workflow"
+    action: str
+    from_status: str | None = None
+    to_status: str | None = None
+    actor: str
+    comment: str | None = None
+    override_reason: str | None = None
+    field_path: str | None = None
+    old_value: str | None = None
+    new_value: str | None = None
+    created_at: datetime
+
+
+class AuditLogFeedResponse(BaseModel):
+    items: list[AuditLogFeedItem]
+    total: int
+    override_count: int = 0
+    correction_count: int = 0

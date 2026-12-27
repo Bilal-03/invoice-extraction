@@ -31,6 +31,7 @@ from app.domain.entities import (
     User,
     Vendor,
     WorkflowEvent,
+    WorkspacePolicy,
 )
 
 __all__ = [
@@ -58,4 +59,5 @@ __all__ = [
     "User",
     "Vendor",
     "WorkflowEvent",
+    "WorkspacePolicy",
 ]

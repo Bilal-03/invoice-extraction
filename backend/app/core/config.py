@@ -37,9 +37,12 @@ class StorageBackend(StrEnum):
 
 
 class VLMProvider(StrEnum):
-    """Supported local VLM providers."""
+    """Supported AI verification & Q&A providers."""
 
     NONE = "none"
+    AUTO = "auto"
+    GEMINI = "gemini"
+    GROQ = "groq"
     OLLAMA = "ollama"
     LLAMA_CPP = "llama.cpp"
 
@@ -122,17 +125,21 @@ class Settings(BaseSettings):
     # Workers are a separate process by default; never run OCR in API request workers.
     embedded_worker_enabled: bool = False
 
-    # ── VLM Fallback ─────────────────────────────────────────────────
-    # Local Ollama is the zero-cost default; llama.cpp is an Intel-friendly
-    # alternative. The deterministic OCR/rules path remains fully usable when
-    # the local model server is not installed.
+    # ── VLM / LLM Verification & Grounded Q&A ────────────────────────
+    # "auto" selects the first configured provider in priority order:
+    #   Gemini (vision + Q&A) -> Groq (Q&A) -> Ollama -> llama.cpp -> rules
+    # Deterministic OCR + rules always remain active when no AI provider is set.
     vlm_enabled: bool = True
-    vlm_provider: VLMProvider = VLMProvider.OLLAMA
+    vlm_provider: VLMProvider = VLMProvider.AUTO
+    gemini_api_key: str | None = None
+    gemini_model: str = "gemini-2.5-flash"
+    groq_api_key: str | None = None
+    groq_model: str = "llama-3.3-70b-versatile"
     ollama_base_url: str = "http://127.0.0.1:11434"
     ollama_model: str = "qwen3-vl:2b"
     llama_cpp_base_url: str = "http://127.0.0.1:8080"
     llama_cpp_model: str = "local-model"
-    vlm_confidence_threshold: float = 0.6  # Trigger VLM if overall confidence < this
+    vlm_confidence_threshold: float = 0.65  # Trigger VLM if overall confidence < this
 
     # ── Security ─────────────────────────────────────────────────────
     api_key: str | None = None  # If set, all endpoints require this key
@@ -166,10 +173,14 @@ class Settings(BaseSettings):
         if self.pipeline_profile == PipelineProfile.DEMO_LITE:
             self.ocr_engine = OCREngineType.TESSERACT
             self.ocr_fallback_enabled = False
-            self.vlm_enabled = False
-            self.vlm_provider = VLMProvider.NONE
             self.document_parser = DocumentParserType.PYMUPDF
             self.layout_engine = "spatial-rules"
+            # Preserve explicitly configured free-tier cloud AI providers (Gemini/Groq)
+            # in demo-lite deployments so Render can serve grounded Q&A & fallback
+            # verification while keeping the Docker image lightweight.
+            if not (self.gemini_api_key or self.groq_api_key):
+                self.vlm_enabled = False
+                self.vlm_provider = VLMProvider.NONE
         if not self.database_url.startswith("postgresql+asyncpg://"):
             raise ValueError("DATABASE_URL must use the async PostgreSQL driver")
         database_host = urlparse(self.database_url).hostname or ""

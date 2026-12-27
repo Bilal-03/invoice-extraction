@@ -1,0 +1,31 @@
+[
+  {
+    "file": "invoice-0001.png",
+    "expected": {
+      "invoice_number": {
+        "value": "SYN-2026-0001"
+      },
+      "vendor": {
+        "name": {
+          "value": "ABC Technologies Pvt Ltd"
+        },
+        "gstin": {
+          "value": "27ABCDE1234F1Z5"
+        }
+      },
+      "line_items": [
+        {
+          "description": "Business services and equipment",
+          "quantity": 1,
+          "unit_price": 12000,
+          "discount": 0,
+          "line_total": 12000
+        }
+      ],
+      "subtotal": 12000,
+      "tax_total": 2160,
+      "grand_total": 14160,
+      "currency": "INR"
+    }
+  }
+]

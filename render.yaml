@@ -1,7 +1,7 @@
 services:
-  # Free-tier Render profile. It deliberately uses the lightweight image and
-  # deterministic Tesseract/rules pipeline; PaddleOCR and Ollama remain in
-  # the local-full Docker profile.
+  # Free-tier Render profile. Uses the lightweight Tesseract/rules image plus
+  # optional free-tier cloud AI (Gemini Flash / Groq) when keys are supplied.
+  # PaddleOCR/PP-StructureV3 and Ollama remain available in local-full Docker.
   - type: web
     name: invoice-intelligence-api
     runtime: docker
@@ -27,9 +27,13 @@ services:
       - key: LAYOUT_ENGINE
         value: spatial-rules
       - key: VLM_ENABLED
-        value: "false"
+        value: "true"
       - key: VLM_PROVIDER
-        value: none
+        value: auto
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: GROQ_API_KEY
+        sync: false
       - key: STORAGE_BACKEND
         value: supabase
       - key: SUPABASE_STORAGE_BUCKET

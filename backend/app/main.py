@@ -107,10 +107,25 @@ async def health_check():
 
 @app.get("/ready", tags=["system"])
 async def readiness_check():
-    """Readiness probe that verifies the metadata database is reachable."""
+    """Readiness probe reporting database, storage, OCR, and AI provider status."""
     async with async_session_factory() as session:
         await session.execute(text("SELECT 1"))
-    return {"status": "ready"}
+    ai_provider = (
+        f"gemini/{settings.gemini_model}"
+        if settings.gemini_api_key
+        else f"groq/{settings.groq_model}"
+        if settings.groq_api_key
+        else settings.vlm_provider.value
+    )
+    return {
+        "status": "ready",
+        "environment": settings.environment.value,
+        "db": "connected",
+        "storage": settings.storage_backend.value,
+        "ocr_engine": settings.ocr_engine.value,
+        "ai_provider": ai_provider,
+        "worker_mode": "embedded" if settings.embedded_worker_enabled else "external",
+    }
 
 
 @app.get("/metrics", include_in_schema=False)

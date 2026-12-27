@@ -580,10 +580,24 @@ class FieldExtractor:
         """
         Extract a monetary amount using context labels.
 
-        Collects ALL amounts near each label and returns the LARGEST one.
-        This ensures we pick the tax-inclusive grand total (e.g. ₹16,999)
-        rather than the net amount (e.g. ₹13,280) which appears first.
+        Prefers a same-line labeled match first (avoiding bleeding from
+        ``Subtotal`` into ``Grand Total`` below it), then falls back to
+        collecting amounts in a tight window around the label.
         """
+        for label in context_labels:
+            same_line = re.search(
+                rf"(?im)\b{re.escape(label)}\b\s*[:\-|]?\s*"
+                r"(?:(?:INR|Rs\.?|USD|EUR|GBP)\s*|[₹$€£]\s*)?([\d,]+(?:\.\d{1,2})?)",
+                text,
+            )
+            if same_line:
+                raw_value = same_line.group(1).replace(",", "")
+                try:
+                    if float(raw_value) > 0:
+                        return self._field_value(raw_value, 0.88)
+                except ValueError:
+                    pass
+
         text_lower = text.lower()
         best_amount: float | None = None
         best_raw: str | None = None
@@ -641,7 +655,8 @@ class FieldExtractor:
 
         label_first_pattern = re.compile(
             r"(IGST|CGST|SGST|GST|VAT)\s*(?:@|:)?\s*"
-            r"(\d+(?:\.\d+)?)\s*%\s*[₹$€£]?\s*([\d,]+(?:\.\d{1,2})?)",
+            r"(\d+(?:\.\d+)?)\s*%\s*[:|\-]?\s*(?:(?:INR|Rs\.?)\s*|[₹$€£]\s*)?"
+            r"([\d,]+(?:\.\d{1,2})?)",
             re.IGNORECASE,
         )
         label_first_matches = list(label_first_pattern.finditer(text))
@@ -790,22 +805,40 @@ class FieldExtractor:
                 continue
 
             prefix = line[: matches[0].start()].strip()
+            prefix = re.sub(r"(?i)\b(?:INR|Rs\.?|USD|EUR|GBP)\s*$", "", prefix).strip()
             row_start = row_start_pattern.match(prefix)
             if row_start:
                 prefix = row_start.group(1)
-            candidate = clean_description(prefix) if looks_like_description(prefix) else ""
-            if not candidate:
-                candidate = clean_description(" ".join(pending_description))
-            if not candidate or not re.search(r"[A-Za-z]{3}", candidate):
-                pending_description = []
-                continue
 
-            # Quantity can appear before the first amount (e.g. `5 KG`) or
-            # between amount columns, depending on the invoice template.
-            quantity_match = re.search(r"\b(\d+(?:\.\d+)?)\s*(?:kg|pcs?|units?)?\b", prefix, re.I)
-            if not quantity_match:
-                quantity_match = re.search(r"\b(\d+(?:\.\d+)?)\b", line[matches[0].end() :])
-            quantity = Decimal(quantity_match.group(1)) if quantity_match else Decimal("1")
+            # Quantity is typically the last standalone numeric token before the
+            # first monetary amount (avoiding model numbers like "24-Port" or HSN
+            # codes such as "9983" that precede quantity).
+            trailing_qty_hsn = re.match(
+                r"^(.+?)\s+(\d{4,8})\s+(\d+(?:\.\d+)?)\s*(?:kg|pcs?|units?)?$",
+                prefix,
+                re.I,
+            )
+            hsn_sac: str | None = None
+            if trailing_qty_hsn and re.search(r"[A-Za-z]{3}", trailing_qty_hsn.group(1)):
+                candidate = clean_description(trailing_qty_hsn.group(1))
+                hsn_sac = trailing_qty_hsn.group(2)
+                quantity = Decimal(trailing_qty_hsn.group(3))
+            else:
+                candidate = clean_description(prefix) if looks_like_description(prefix) else ""
+                if not candidate:
+                    candidate = clean_description(" ".join(pending_description))
+                if not candidate or not re.search(r"[A-Za-z]{3}", candidate):
+                    pending_description = []
+                    continue
+                qty_candidates = re.findall(
+                    r"(?<![A-Za-z\-])(\d+(?:\.\d+)?)(?![A-Za-z\-])",
+                    prefix,
+                )
+                if qty_candidates:
+                    quantity = Decimal(qty_candidates[-1])
+                else:
+                    after_match = re.search(r"\b(\d+(?:\.\d+)?)\b", line[matches[0].end() :])
+                    quantity = Decimal(after_match.group(1)) if after_match else Decimal("1")
             unit_price = amounts[0]
             expected_net = quantity * unit_price
             net_amount = amounts[-1]
@@ -825,6 +858,7 @@ class FieldExtractor:
             items.append(
                 LineItem(
                     description=candidate,
+                    hsn_sac=hsn_sac,
                     quantity=quantity,
                     unit_price=unit_price,
                     discount=discount,
@@ -895,7 +929,7 @@ class FieldExtractor:
 
     def _extract_grand_total(self, text: str) -> Decimal | None:
         """Extract the tax-inclusive payable value without confusing net amount."""
-        number = r"[₹$€£]?\s*([\d,]+(?:\.\d{1,2})?)"
+        number = r"(?:(?:INR|Rs\.?|USD|EUR|GBP)\s*|[₹$€£]\s*)?([\d,]+(?:\.\d{1,2})?)"
         for pattern in (
             rf"(?is)invoice\s+value\s*:\s*(?:\n\s*)?{number}",
             rf"(?im)^(?:grand total|amount due|total payable|balance due)\s*:?\s*{number}",

@@ -7,6 +7,7 @@ machine used by the dashboard.
 
 from __future__ import annotations
 
+import copy
 import re
 from collections.abc import Iterable
 from datetime import date, datetime, timedelta
@@ -16,6 +17,7 @@ from dateutil import parser as date_parser
 from sqlalchemy import and_, delete, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.compat import UTC
 from app.core.logging import get_logger
 from app.domain.entities import (
     AuditEntryModel,
@@ -32,6 +34,7 @@ from app.domain.entities import (
     PurchaseOrderItem,
     Vendor,
     WorkflowEvent,
+    WorkspacePolicy,
 )
 from app.domain.schemas import (
     AgingBucket,
@@ -40,13 +43,18 @@ from app.domain.schemas import (
     InvoiceExtraction,
     InvoiceStatus,
     MatchStatus,
+    PolicySimulationPoint,
+    PolicySimulationRequest,
+    PolicySimulationResponse,
     RiskLevel,
     ValidationFlag,
     ValidationSeverity,
+    VendorOnboardingStatus,
     WorkflowAction,
 )
 from app.extraction.gst import normalize_gstin
 from app.extraction.pan import normalize_pan
+from app.services.corrections import audit_value
 from app.services.validation_service import ValidationService
 from app.utils.text import normalize_text
 from app.validation.duplicate_validator import (
@@ -924,29 +932,72 @@ async def project_document(
         for flag in validation_flags
         if not flag.passed and flag.severity == ValidationSeverity.ERROR
     ]
+    policy = await get_or_create_policy(session, tenant_id)
+    stp_blockers: list[str] = []
+    if duplicate:
+        stp_blockers.append("Duplicate invoice detected")
+    if blocking:
+        stp_blockers.append(blocking[0].message)
+    if invoice.overall_confidence < policy.auto_approve_threshold:
+        stp_blockers.append(
+            f"Confidence {invoice.overall_confidence:.0%} below STP threshold "
+            f"{policy.auto_approve_threshold:.0%}"
+        )
+    if invoice.risk_level != RiskLevel.LOW.value:
+        stp_blockers.append(f"Risk level is {invoice.risk_level} (score {invoice.risk_score})")
+    if invoice.grand_total is not None and decimal_value(invoice.grand_total) > decimal_value(
+        policy.max_auto_approve_amount
+    ):
+        stp_blockers.append(
+            f"Amount exceeds STP cap (₹{decimal_value(policy.max_auto_approve_amount):,.0f})"
+        )
+    if (
+        policy.require_verified_vendor_for_stp
+        and vendor.onboarding_status != VendorOnboardingStatus.VERIFIED.value
+    ):
+        stp_blockers.append(f"Vendor onboarding is {vendor.onboarding_status.replace('_', ' ')}")
+    if policy.require_po_match_for_stp and match_status != MatchStatus.MATCHED:
+        stp_blockers.append(f"PO match status is {match_status.value.replace('_', ' ')}")
+
+    auto_approved_now = False
     if duplicate and existing_status not in {
         InvoiceStatus.PAID.value,
         InvoiceStatus.REJECTED.value,
     }:
         invoice.status = InvoiceStatus.DUPLICATE.value
+        invoice.auto_approved = False
         invoice.review_reason = "Duplicate invoice detected"
+        invoice.routing_reason = "Blocked: duplicate SHA-256 fingerprint or business key"
     elif existing_status in {
         None,
         InvoiceStatus.REVIEW_REQUIRED.value,
         InvoiceStatus.DUPLICATE.value,
     }:
-        invoice.status = InvoiceStatus.REVIEW_REQUIRED.value
-        invoice.review_reason = "; ".join(flag.message for flag in blocking[:3]) or None
-    if is_new_invoice:
+        if not stp_blockers:
+            invoice.status = InvoiceStatus.APPROVED.value
+            invoice.auto_approved = True
+            invoice.review_reason = None
+            invoice.routing_reason = (
+                f"Auto-approved (STP): confidence {invoice.overall_confidence:.0%} ≥ "
+                f"{policy.auto_approve_threshold:.0%}, low risk, controls passed"
+            )
+            auto_approved_now = existing_status != InvoiceStatus.APPROVED.value
+        else:
+            invoice.status = InvoiceStatus.REVIEW_REQUIRED.value
+            invoice.auto_approved = False
+            invoice.review_reason = "; ".join(flag.message for flag in blocking[:3]) or None
+            invoice.routing_reason = "; ".join(stp_blockers[:2])
+    if is_new_invoice or auto_approved_now:
         session.add(
             WorkflowEvent(
                 invoice_id=invoice.id,
                 tenant_id=invoice.tenant_id,
-                action="projection_completed",
-                from_status=None,
+                action="auto_approved" if auto_approved_now else "projection_completed",
+                from_status=existing_status,
                 to_status=invoice.status,
-                actor="system",
-                comment="Extraction projected into the AP workflow",
+                actor="stp_router" if auto_approved_now else "system",
+                comment=invoice.routing_reason or "Extraction projected into the AP workflow",
+                metadata_json={"stp_blockers": stp_blockers, "auto_approved": auto_approved_now},
             )
         )
     extraction.validation_flags = validation_flags
@@ -955,6 +1006,228 @@ async def project_document(
     document.status = DocumentStatus.COMPLETED.value
     await session.flush()
     return invoice
+
+
+async def get_or_create_policy(session: AsyncSession, tenant_id: str) -> WorkspacePolicy:
+    """Return the tenant's automation policy, creating sensible defaults if absent."""
+    policy = await session.get(WorkspacePolicy, tenant_id)
+    if policy is None:
+        policy = WorkspacePolicy(tenant_id=tenant_id)
+        session.add(policy)
+        await session.flush()
+    return policy
+
+
+def _evaluate_invoice_stp(
+    invoice: Invoice,
+    vendor_status: str | None,
+    has_blocking_validation: bool,
+    *,
+    threshold: float,
+    max_amount: Decimal,
+    require_verified_vendor: bool,
+    require_po_match: bool,
+) -> tuple[bool, bool]:
+    """Return ``(stp_eligible, risk_leakage)`` for one invoice at a threshold."""
+    if invoice.status in {InvoiceStatus.REJECTED.value, InvoiceStatus.DUPLICATE.value}:
+        return False, False
+    is_risky = invoice.risk_level != RiskLevel.LOW.value or has_blocking_validation
+    amount_ok = invoice.grand_total is None or decimal_value(invoice.grand_total) <= max_amount
+    vendor_ok = (not require_verified_vendor) or (
+        vendor_status == VendorOnboardingStatus.VERIFIED.value
+    )
+    po_ok = (not require_po_match) or (invoice.match_status == MatchStatus.MATCHED.value)
+    eligible = (
+        invoice.overall_confidence >= threshold
+        and amount_ok
+        and vendor_ok
+        and po_ok
+        and not has_blocking_validation
+        and invoice.risk_level != RiskLevel.HIGH.value
+    )
+    return eligible, (eligible and is_risky)
+
+
+async def simulate_policy(
+    session: AsyncSession,
+    tenant_id: str,
+    request: PolicySimulationRequest,
+) -> PolicySimulationResponse:
+    """Project STP rate vs. review-queue load across confidence thresholds."""
+    invoices = list(await session.scalars(select(Invoice).where(Invoice.tenant_id == tenant_id)))
+    vendor_ids = {inv.vendor_id for inv in invoices if inv.vendor_id}
+    vendor_statuses: dict[str, str] = {}
+    if vendor_ids:
+        rows = await session.execute(
+            select(Vendor.id, Vendor.onboarding_status).where(Vendor.id.in_(vendor_ids))
+        )
+        vendor_statuses = {row.id: row.onboarding_status for row in rows}
+    invoice_ids = [inv.id for inv in invoices]
+    blocking_ids: set[str] = set()
+    if invoice_ids:
+        rows = await session.scalars(
+            select(InvoiceValidation.invoice_id).where(
+                InvoiceValidation.invoice_id.in_(invoice_ids),
+                InvoiceValidation.passed.is_(False),
+                InvoiceValidation.severity == ValidationSeverity.ERROR.value,
+            )
+        )
+        blocking_ids = set(rows)
+
+    total = len(invoices)
+    thresholds = [0.50, 0.60, 0.65, 0.70, 0.75, 0.80, 0.85, 0.90, 0.95]
+    curve: list[PolicySimulationPoint] = []
+    for threshold in thresholds:
+        stp_count = 0
+        leakage = 0
+        blocked_risk = 0
+        for inv in invoices:
+            eligible, leaked = _evaluate_invoice_stp(
+                inv,
+                vendor_statuses.get(inv.vendor_id) if inv.vendor_id else None,
+                inv.id in blocking_ids,
+                threshold=threshold,
+                max_amount=request.max_auto_approve_amount,
+                require_verified_vendor=request.require_verified_vendor_for_stp,
+                require_po_match=request.require_po_match_for_stp,
+            )
+            if eligible:
+                stp_count += 1
+                if leaked:
+                    leakage += 1
+            elif inv.risk_level != RiskLevel.LOW.value or inv.id in blocking_ids:
+                blocked_risk += 1
+        review_count = max(0, total - stp_count)
+        curve.append(
+            PolicySimulationPoint(
+                threshold=threshold,
+                stp_count=stp_count,
+                review_count=review_count,
+                stp_rate=round(stp_count / total, 3) if total else 0.0,
+                review_rate=round(review_count / total, 3) if total else 0.0,
+                blocked_risk_count=blocked_risk,
+                risk_leakage_count=leakage,
+            )
+        )
+
+    active_stp = 0
+    active_leakage = 0
+    for inv in invoices:
+        eligible, leaked = _evaluate_invoice_stp(
+            inv,
+            vendor_statuses.get(inv.vendor_id) if inv.vendor_id else None,
+            inv.id in blocking_ids,
+            threshold=request.auto_approve_threshold,
+            max_amount=request.max_auto_approve_amount,
+            require_verified_vendor=request.require_verified_vendor_for_stp,
+            require_po_match=request.require_po_match_for_stp,
+        )
+        if eligible:
+            active_stp += 1
+            if leaked:
+                active_leakage += 1
+    active_review = max(0, total - active_stp)
+    active_stp_rate = round(active_stp / total, 3) if total else 0.0
+    # Modeled time savings: assume 180s manual inspection vs 20s STP spot-audit
+    # and 95s assisted review on exceptions (transparent product estimate).
+    est_saved = (
+        round(((180 - (active_stp_rate * 20 + (1 - active_stp_rate) * 95)) / 180) * 100, 1)
+        if total
+        else 0.0
+    )
+    return PolicySimulationResponse(
+        total_invoices=total,
+        active_stp_count=active_stp,
+        active_review_count=active_review,
+        active_stp_rate=active_stp_rate,
+        active_risk_leakage_count=active_leakage,
+        estimated_time_saved_pct=est_saved,
+        curve=curve,
+    )
+
+
+EDITABLE_FIELD_PATHS = {
+    "invoice_number.value",
+    "invoice_date",
+    "due_date",
+    "po_reference.value",
+    "payment_terms",
+    "vendor.name.value",
+    "vendor.address.value",
+    "vendor.gstin.value",
+    "vendor.pan.value",
+    "vendor.email.value",
+    "vendor.phone.value",
+    "vendor.bank_name.value",
+    "vendor.bank_account.value",
+    "vendor.ifsc.value",
+    "buyer.name.value",
+    "buyer.address.value",
+    "buyer.billing_address.value",
+    "buyer.shipping_address.value",
+    "buyer.gstin.value",
+    "buyer.pan.value",
+    "place_of_supply",
+    "subtotal",
+    "discount_total",
+    "tax_total",
+    "shipping_amount",
+    "grand_total",
+    "currency",
+}
+
+
+async def apply_field_correction(
+    session: AsyncSession,
+    document: Document,
+    *,
+    field_path: str,
+    new_value: str,
+    actor: str,
+    tenant_id: str,
+) -> InvoiceExtraction:
+    """Shared correction mutator for both document and AP patch endpoints."""
+    if field_path not in EDITABLE_FIELD_PATHS:
+        raise ValueError(f"Field is not editable: {field_path}")
+    if not document.extraction_result:
+        raise LookupError("Document has no extraction payload to edit")
+
+    extraction_payload = copy.deepcopy(document.extraction_result)
+    current = extraction_payload
+    parts = field_path.split(".")
+    for part in parts[:-1]:
+        if current.get(part) is None:
+            current[part] = {"value": None, "confidence": 0.0, "source": "ocr_regex"}
+        current = current[part]
+    last_part = parts[-1]
+    server_old_value = current.get(last_part)
+    current[last_part] = new_value
+    if last_part == "value":
+        current["source"] = "human_corrected"
+        current["confidence"] = 1.0
+    validated = InvoiceExtraction.model_validate(extraction_payload)
+    validated.validation_flags = ValidationService().validate(validated)
+    validated.ensure_standardized()
+
+    session.add(
+        AuditEntryModel(
+            document_id=document.id,
+            tenant_id=tenant_id,
+            field_path=field_path,
+            old_value=audit_value(server_old_value),
+            new_value=audit_value(new_value) or "",
+            corrected_by=actor,
+        )
+    )
+    document.extraction_result = validated.model_dump(mode="json")
+    document.overall_confidence = validated.overall_confidence
+    document.vendor_name = validated.vendor.name.value
+    document.grand_total = (
+        float(validated.grand_total) if validated.grand_total is not None else None
+    )
+    document.currency = validated.currency
+    await project_document(session, document)
+    return validated
 
 
 async def recalculate_outstanding(session: AsyncSession, invoice: Invoice) -> Decimal:
@@ -976,17 +1249,23 @@ class WorkflowError(ValueError):
     """Raised when an AP transition is not allowed."""
 
 
+class OverrideReasonRequiredError(WorkflowError):
+    """Raised when overriding blocking controls without a rationale."""
+
+
 async def apply_workflow_action(
     session: AsyncSession,
     invoice: Invoice,
     action: WorkflowAction,
     *,
-    actor: str = "local_user",
+    actor: str = "sandbox_reviewer",
     comment: str | None = None,
     override: bool = False,
 ) -> Invoice:
     current = InvoiceStatus(invoice.status)
     target: InvoiceStatus
+    clean_comment = comment.strip() if comment and comment.strip() else None
+    override_reason: str | None = None
     if action == WorkflowAction.APPROVE:
         if current not in {
             InvoiceStatus.REVIEW_REQUIRED,
@@ -1003,14 +1282,22 @@ async def apply_workflow_action(
                 )
             )
         )
-        if (
+        has_blockers = bool(
             blocking
             or invoice.risk_level == RiskLevel.HIGH.value
             or invoice.match_status == MatchStatus.MISMATCH.value
-        ) and not override:
+        )
+        if has_blockers and not override:
             raise WorkflowError(
                 "Approval requires an override because blocking risk or validation flags remain"
             )
+        if has_blockers and override:
+            policy = await get_or_create_policy(session, invoice.tenant_id)
+            if policy.require_override_reason and not clean_comment:
+                raise OverrideReasonRequiredError(
+                    "An override reason is required when approving an invoice with blocking signals"
+                )
+            override_reason = clean_comment
         target = InvoiceStatus.APPROVED
     elif action == WorkflowAction.REJECT:
         if current in {InvoiceStatus.PAID, InvoiceStatus.REJECTED}:
@@ -1041,6 +1328,12 @@ async def apply_workflow_action(
         raise WorkflowError(f"Unsupported workflow action: {action.value}")
 
     invoice.status = target.value
+    if target in {
+        InvoiceStatus.APPROVED,
+        InvoiceStatus.REJECTED,
+        InvoiceStatus.DUPLICATE,
+    }:
+        invoice.reviewed_at = datetime.now(UTC)
     if target in {InvoiceStatus.APPROVED, InvoiceStatus.AWAITING_PAYMENT, InvoiceStatus.PAID}:
         invoice.review_reason = None
     session.add(
@@ -1051,7 +1344,9 @@ async def apply_workflow_action(
             from_status=current.value,
             to_status=target.value,
             actor=actor,
-            comment=comment,
+            comment=clean_comment,
+            override_reason=override_reason,
+            metadata_json={"override": bool(override_reason)},
         )
     )
     await session.flush()
@@ -1102,103 +1397,136 @@ async def record_payment(
     return payment
 
 
+async def get_invoice_bundles(
+    session: AsyncSession,
+    invoices: list[Invoice],
+    tenant_id: str,
+) -> list[dict]:
+    """Load full AP bundles for a batch of invoices using constant SQL queries."""
+    if not invoices:
+        return []
+    invoice_ids = [inv.id for inv in invoices]
+    doc_ids = list({inv.document_id for inv in invoices if inv.document_id})
+    vendor_ids = list({inv.vendor_id for inv in invoices if inv.vendor_id})
+
+    docs_by_id = {
+        d.id: d for d in await session.scalars(select(Document).where(Document.id.in_(doc_ids)))
+    }
+    vendors_by_id: dict[str, Vendor] = {}
+    vendor_metrics_by_id: dict[str, dict] = {}
+    if vendor_ids:
+        for v in await session.scalars(
+            select(Vendor).where(Vendor.id.in_(vendor_ids), Vendor.tenant_id == tenant_id)
+        ):
+            vendors_by_id[v.id] = v
+        agg_rows = await session.execute(
+            select(
+                Invoice.vendor_id,
+                func.count(Invoice.id).label("cnt"),
+                func.coalesce(func.sum(Invoice.grand_total), 0).label("spend"),
+                func.coalesce(func.sum(Invoice.outstanding_amount), 0).label("outstanding"),
+            )
+            .where(Invoice.vendor_id.in_(vendor_ids), Invoice.tenant_id == tenant_id)
+            .group_by(Invoice.vendor_id)
+        )
+        for row in agg_rows:
+            vendor_metrics_by_id[row.vendor_id] = {
+                "invoice_count": int(row.cnt or 0),
+                "total_spend": decimal_value(row.spend),
+                "outstanding": decimal_value(row.outstanding),
+            }
+
+    def _group(rows, key: str) -> dict[str, list]:
+        grouped: dict[str, list] = {}
+        for row in rows:
+            grouped.setdefault(getattr(row, key), []).append(row)
+        return grouped
+
+    items_by_inv = _group(
+        await session.scalars(select(InvoiceItem).where(InvoiceItem.invoice_id.in_(invoice_ids))),
+        "invoice_id",
+    )
+    taxes_by_inv = _group(
+        await session.scalars(select(InvoiceTax).where(InvoiceTax.invoice_id.in_(invoice_ids))),
+        "invoice_id",
+    )
+    vals_by_inv = _group(
+        await session.scalars(
+            select(InvoiceValidation)
+            .where(InvoiceValidation.invoice_id.in_(invoice_ids))
+            .order_by(InvoiceValidation.created_at)
+        ),
+        "invoice_id",
+    )
+    risks_by_inv = _group(
+        await session.scalars(
+            select(InvoiceRiskFlag)
+            .where(InvoiceRiskFlag.invoice_id.in_(invoice_ids))
+            .order_by(InvoiceRiskFlag.points.desc())
+        ),
+        "invoice_id",
+    )
+    pays_by_inv = _group(
+        await session.scalars(
+            select(Payment)
+            .where(Payment.invoice_id.in_(invoice_ids))
+            .order_by(Payment.payment_date.desc())
+        ),
+        "invoice_id",
+    )
+    flows_by_inv = _group(
+        await session.scalars(
+            select(WorkflowEvent)
+            .where(WorkflowEvent.invoice_id.in_(invoice_ids))
+            .order_by(WorkflowEvent.created_at)
+        ),
+        "invoice_id",
+    )
+    corrections_by_doc = _group(
+        await session.scalars(
+            select(AuditEntryModel)
+            .where(
+                AuditEntryModel.document_id.in_(doc_ids),
+                AuditEntryModel.tenant_id == tenant_id,
+            )
+            .order_by(AuditEntryModel.timestamp)
+        ),
+        "document_id",
+    )
+
+    bundles: list[dict] = []
+    for inv in invoices:
+        bundles.append(
+            {
+                "invoice": inv,
+                "document": docs_by_id.get(inv.document_id),
+                "vendor": vendors_by_id.get(inv.vendor_id) if inv.vendor_id else None,
+                "vendor_metrics": vendor_metrics_by_id.get(
+                    inv.vendor_id,
+                    {"invoice_count": 0, "total_spend": Decimal("0"), "outstanding": Decimal("0")},
+                )
+                if inv.vendor_id
+                else {"invoice_count": 0, "total_spend": Decimal("0"), "outstanding": Decimal("0")},
+                "items": items_by_inv.get(inv.id, []),
+                "taxes": taxes_by_inv.get(inv.id, []),
+                "validations": vals_by_inv.get(inv.id, []),
+                "risks": risks_by_inv.get(inv.id, []),
+                "payments": pays_by_inv.get(inv.id, []),
+                "workflow": flows_by_inv.get(inv.id, []),
+                "corrections": corrections_by_doc.get(inv.document_id, []),
+            }
+        )
+    return bundles
+
+
 async def get_invoice_bundle(session: AsyncSession, invoice_id: str, tenant_id: str) -> dict | None:
     invoice = await session.scalar(
         select(Invoice).where(Invoice.id == invoice_id, Invoice.tenant_id == tenant_id)
     )
     if invoice is None:
         return None
-    document = await session.scalar(select(Document).where(Document.id == invoice.document_id))
-    vendor = (
-        await session.scalar(
-            select(Vendor).where(Vendor.id == invoice.vendor_id, Vendor.tenant_id == tenant_id)
-        )
-        if invoice.vendor_id
-        else None
-    )
-    vendor_metrics = {"invoice_count": 0, "total_spend": Decimal("0"), "outstanding": Decimal("0")}
-    if vendor is not None:
-        vendor_metrics["invoice_count"] = (
-            await session.scalar(
-                select(func.count(Invoice.id)).where(
-                    Invoice.vendor_id == vendor.id, Invoice.tenant_id == tenant_id
-                )
-            )
-            or 0
-        )
-        vendor_metrics["total_spend"] = decimal_value(
-            await session.scalar(
-                select(func.coalesce(func.sum(Invoice.grand_total), 0)).where(
-                    Invoice.vendor_id == vendor.id, Invoice.tenant_id == tenant_id
-                )
-            )
-        )
-        vendor_metrics["outstanding"] = decimal_value(
-            await session.scalar(
-                select(func.coalesce(func.sum(Invoice.outstanding_amount), 0)).where(
-                    Invoice.vendor_id == vendor.id, Invoice.tenant_id == tenant_id
-                )
-            )
-        )
-    items = list(
-        await session.scalars(select(InvoiceItem).where(InvoiceItem.invoice_id == invoice.id))
-    )
-    taxes = list(
-        await session.scalars(select(InvoiceTax).where(InvoiceTax.invoice_id == invoice.id))
-    )
-    validations = list(
-        await session.scalars(
-            select(InvoiceValidation)
-            .where(InvoiceValidation.invoice_id == invoice.id)
-            .order_by(InvoiceValidation.created_at)
-        )
-    )
-    risks = list(
-        await session.scalars(
-            select(InvoiceRiskFlag)
-            .where(InvoiceRiskFlag.invoice_id == invoice.id)
-            .order_by(InvoiceRiskFlag.points.desc())
-        )
-    )
-    payments = list(
-        await session.scalars(
-            select(Payment)
-            .where(Payment.invoice_id == invoice.id)
-            .order_by(Payment.payment_date.desc())
-        )
-    )
-    workflow = list(
-        await session.scalars(
-            select(WorkflowEvent)
-            .where(WorkflowEvent.invoice_id == invoice.id)
-            .order_by(WorkflowEvent.created_at)
-        )
-    )
-    corrections = []
-    if document is not None:
-        corrections = list(
-            await session.scalars(
-                select(AuditEntryModel)
-                .where(
-                    AuditEntryModel.document_id == document.id,
-                    AuditEntryModel.tenant_id == tenant_id,
-                )
-                .order_by(AuditEntryModel.timestamp)
-            )
-        )
-    return {
-        "invoice": invoice,
-        "document": document,
-        "vendor": vendor,
-        "vendor_metrics": vendor_metrics,
-        "items": items,
-        "taxes": taxes,
-        "validations": validations,
-        "risks": risks,
-        "payments": payments,
-        "workflow": workflow,
-        "corrections": corrections,
-    }
+    bundles = await get_invoice_bundles(session, [invoice], tenant_id)
+    return bundles[0] if bundles else None
 
 
 async def dashboard_summary(session: AsyncSession, tenant_id: str) -> APDashboardSummary:
@@ -1225,6 +1553,17 @@ async def dashboard_summary(session: AsyncSession, tenant_id: str) -> APDashboar
     confidences = [invoice.overall_confidence for invoice in invoices]
     summary.average_confidence = (
         round(sum(confidences) / len(confidences), 3) if confidences else 0.0
+    )
+    auto_count = sum(1 for inv in invoices if inv.auto_approved)
+    summary.auto_approved_count = auto_count
+    summary.stp_rate = round(auto_count / len(invoices), 3) if invoices else 0.0
+    review_durations = [
+        max(0.0, (inv.reviewed_at - inv.review_started_at).total_seconds())
+        for inv in invoices
+        if inv.reviewed_at and inv.review_started_at
+    ]
+    summary.avg_review_seconds = (
+        round(sum(review_durations) / len(review_durations), 1) if review_durations else 0.0
     )
     for invoice in invoices:
         amount = decimal_value(invoice.outstanding_amount)

@@ -26,6 +26,7 @@ venv/
 ENV/
 env/
 .venv
+.venv-win/
 
 # IDE
 .vscode/
@@ -42,6 +43,16 @@ backend/data/
 # Environment variables
 .env
 .env.local
+postgresql+asyncpg_*/
+
+# Local artifacts & sample media
+.DS_Store
+artifacts/*.mp4
+artifacts/*.mov
+iloveimg-converted/
+backend/eval/datasets/
+backend/eval/results/
+*.tsbuildinfo
 
 # Logs
 *.log
