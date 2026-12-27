@@ -1,6 +1,7 @@
 """Private Supabase Storage adapter using the Storage REST API."""
 
 import asyncio
+from pathlib import Path
 
 import httpx
 
@@ -8,6 +9,15 @@ from app.adapters.storage.base import ObjectStorage
 from app.core.logging import get_logger
 
 logger = get_logger(__name__)
+
+_CONTENT_TYPES = {
+    ".pdf": "application/pdf",
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".tif": "image/tiff",
+    ".tiff": "image/tiff",
+}
 
 
 class SupabaseStorage(ObjectStorage):
@@ -22,12 +32,14 @@ class SupabaseStorage(ObjectStorage):
         return f"{self.url}/storage/v1/object/{self.bucket}/{key}"
 
     async def upload(self, file_bytes: bytes, key: str) -> str:
+        content_type = _CONTENT_TYPES.get(Path(key).suffix.lower(), "application/octet-stream")
+
         def request() -> None:
             response = httpx.post(
                 self._object_url(key),
                 headers={
                     **self.headers,
-                    "Content-Type": "application/octet-stream",
+                    "Content-Type": content_type,
                     # Processed page keys are deterministic so reprocessing a
                     # document replaces the previous evidence instead of
                     # leaving orphaned objects behind.
@@ -39,7 +51,12 @@ class SupabaseStorage(ObjectStorage):
             response.raise_for_status()
 
         await asyncio.to_thread(request)
-        logger.info("supabase_file_uploaded", key=key, size_bytes=len(file_bytes))
+        logger.info(
+            "supabase_file_uploaded",
+            key=key,
+            content_type=content_type,
+            size_bytes=len(file_bytes),
+        )
         return key
 
     async def download(self, key: str) -> bytes:

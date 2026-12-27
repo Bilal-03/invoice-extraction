@@ -472,3 +472,28 @@ async def test_review_count_and_benchmark_fallback_endpoints():
     assert bench["documents"] >= 1
     assert "macro_field_f1" in bench
     assert "threshold_sweep" in bench
+
+
+@pytest.mark.asyncio
+async def test_supabase_storage_sets_matching_content_type():
+    from app.adapters.storage.supabase_storage import SupabaseStorage
+
+    seen_headers: list[dict] = []
+
+    def _fake_post(_url, headers=None, content=None, timeout=None):
+        seen_headers.append(headers or {})
+        resp = MagicMock()
+        resp.raise_for_status = MagicMock()
+        return resp
+
+    storage = SupabaseStorage("https://example.supabase.co", "fake-key", "documents")
+    with patch("app.adapters.storage.supabase_storage.httpx.post", side_effect=_fake_post):
+        await storage.upload(b"jpg", "abc.jpg")
+        await storage.upload(b"png", "abc.png")
+        await storage.upload(b"pdf", "abc.pdf")
+
+    assert [h["Content-Type"] for h in seen_headers] == [
+        "image/jpeg",
+        "image/png",
+        "application/pdf",
+    ]

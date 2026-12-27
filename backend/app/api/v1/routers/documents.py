@@ -138,10 +138,17 @@ async def _accept_upload(
     try:
         await storage.upload(file_bytes, doc.file_path)
         await db.commit()
-    except Exception:
+    except Exception as exc:
         await db.rollback()
-        await storage.delete(doc.file_path)
-        raise
+        try:
+            await storage.delete(doc.file_path)
+        except Exception:
+            logger.warning("storage_cleanup_failed", key=doc.file_path)
+        logger.exception("document_upload_storage_failed", document_id=doc.id, error=str(exc))
+        raise HTTPException(
+            status_code=502,
+            detail="Document storage upload failed; please retry shortly.",
+        ) from exc
     return DocumentUploadResponse(document_id=doc.id, status=DocumentStatus.PENDING), doc
 
 
