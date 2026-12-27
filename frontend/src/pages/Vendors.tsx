@@ -215,6 +215,18 @@ export default function VendorsPage() {
             icon={Store}
             title="No vendors match"
             body="New suppliers extracted from invoices are placed in Pending KYC until verified."
+            action={
+              <button
+                type="button"
+                className="primary-button"
+                onClick={() => {
+                  setShowForm(true);
+                  setShowImport(false);
+                }}
+              >
+                <Plus size={15} /> New vendor
+              </button>
+            }
           />
         )}
       </section>

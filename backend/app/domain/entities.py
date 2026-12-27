@@ -282,10 +282,10 @@ class Invoice(Base):
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_new_id)
     tenant_id: Mapped[str] = mapped_column(String(36), nullable=False, default="local", index=True)
     document_id: Mapped[str] = mapped_column(
-        String(36), ForeignKey("documents.id", ondelete="CASCADE"), nullable=False
+        String(36), ForeignKey("documents.id", ondelete="CASCADE"), nullable=False, index=True
     )
     vendor_id: Mapped[str | None] = mapped_column(
-        String(36), ForeignKey("vendors.id", ondelete="SET NULL"), nullable=True
+        String(36), ForeignKey("vendors.id", ondelete="SET NULL"), nullable=True, index=True
     )
     invoice_number: Mapped[str | None] = mapped_column(String(120), nullable=True)
     normalized_invoice_number: Mapped[str | None] = mapped_column(String(120), nullable=True)
@@ -437,7 +437,7 @@ class AIRun(Base):
         String(36), ForeignKey("documents.id", ondelete="CASCADE"), nullable=False, index=True
     )
     invoice_id: Mapped[str | None] = mapped_column(
-        String(36), ForeignKey("invoices.id", ondelete="SET NULL"), nullable=True
+        String(36), ForeignKey("invoices.id", ondelete="SET NULL"), nullable=True, index=True
     )
     provider: Mapped[str] = mapped_column(String(40), nullable=False)
     model: Mapped[str | None] = mapped_column(String(120), nullable=True)
@@ -461,7 +461,7 @@ class PurchaseOrder(Base):
     tenant_id: Mapped[str] = mapped_column(String(36), nullable=False, default="local", index=True)
     number: Mapped[str] = mapped_column(String(120), nullable=False)
     vendor_id: Mapped[str | None] = mapped_column(
-        String(36), ForeignKey("vendors.id"), nullable=True
+        String(36), ForeignKey("vendors.id"), nullable=True, index=True
     )
     status: Mapped[str] = mapped_column(String(30), default="open", nullable=False)
     order_date: Mapped[date | None] = mapped_column(Date, nullable=True)
@@ -523,7 +523,7 @@ class GoodsReceiptItem(Base):
         String(36), ForeignKey("goods_receipts.id"), nullable=False, index=True
     )
     purchase_order_item_id: Mapped[str] = mapped_column(
-        String(36), ForeignKey("purchase_order_items.id"), nullable=False
+        String(36), ForeignKey("purchase_order_items.id"), nullable=False, index=True
     )
     quantity_received: Mapped[Decimal] = mapped_column(
         Numeric(18, 4), default=Decimal("0"), nullable=False

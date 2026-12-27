@@ -155,21 +155,25 @@ export default function AnalyticsPage() {
               <h2>Vendor spend</h2>
             </div>
           </div>
-          <div className="recharts-box">
-            <ResponsiveContainer width="100%" height={230}>
-              <BarChart data={vendorChart}>
-                <CartesianGrid strokeDasharray="3 3" stroke="#e4e3dc" vertical={false} />
-                <XAxis dataKey="name" tick={{ fontSize: 10, fill: "#62685f" }} />
-                <YAxis
-                  tick={{ fontSize: 10, fill: "#62685f" }}
-                  tickFormatter={(v) => `₹${Math.round(Number(v) / 1000)}k`}
-                  width={48}
-                />
-                <Tooltip formatter={(value) => formatINR(Number(value))} />
-                <Bar dataKey="spend" fill="#24705D" radius={[5, 5, 0, 0]} />
-              </BarChart>
-            </ResponsiveContainer>
-          </div>
+          {vendorChart.length ? (
+            <div className="recharts-box">
+              <ResponsiveContainer width="100%" height={230}>
+                <BarChart data={vendorChart}>
+                  <CartesianGrid strokeDasharray="3 3" stroke="#e4e3dc" vertical={false} />
+                  <XAxis dataKey="name" tick={{ fontSize: 10, fill: "#62685f" }} />
+                  <YAxis
+                    tick={{ fontSize: 10, fill: "#62685f" }}
+                    tickFormatter={(v) => `₹${Math.round(Number(v) / 1000)}k`}
+                    width={48}
+                  />
+                  <Tooltip formatter={(value) => formatINR(Number(value))} />
+                  <Bar dataKey="spend" fill="#24705D" radius={[5, 5, 0, 0]} />
+                </BarChart>
+              </ResponsiveContainer>
+            </div>
+          ) : (
+            <p className="inline-empty">Vendor spend concentration will appear once invoices are projected.</p>
+          )}
         </section>
 
         <section className="panel chart-card" style={{ gridColumn: "1 / -1" }}>
@@ -183,24 +187,28 @@ export default function AnalyticsPage() {
               Avg <strong>{Math.round(summary.average_confidence * 100)}%</strong>
             </span>
           </div>
-          <div className="recharts-box">
-            <ResponsiveContainer width="100%" height={240}>
-              <AreaChart data={confTrend}>
-                <CartesianGrid strokeDasharray="3 3" stroke="#e4e3dc" vertical={false} />
-                <XAxis dataKey="label" tick={{ fontSize: 11, fill: "#62685f" }} />
-                <YAxis domain={[50, 100]} tick={{ fontSize: 11, fill: "#62685f" }} width={36} />
-                <Tooltip />
-                <Area
-                  type="monotone"
-                  dataKey="confidence"
-                  name="Confidence %"
-                  stroke="#24705D"
-                  fill="#d7ebe3"
-                  strokeWidth={2}
-                />
-              </AreaChart>
-            </ResponsiveContainer>
-          </div>
+          {confTrend.length ? (
+            <div className="recharts-box">
+              <ResponsiveContainer width="100%" height={240}>
+                <AreaChart data={confTrend}>
+                  <CartesianGrid strokeDasharray="3 3" stroke="#e4e3dc" vertical={false} />
+                  <XAxis dataKey="label" tick={{ fontSize: 11, fill: "#62685f" }} />
+                  <YAxis domain={[50, 100]} tick={{ fontSize: 11, fill: "#62685f" }} width={36} />
+                  <Tooltip />
+                  <Area
+                    type="monotone"
+                    dataKey="confidence"
+                    name="Confidence %"
+                    stroke="#24705D"
+                    fill="#d7ebe3"
+                    strokeWidth={2}
+                  />
+                </AreaChart>
+              </ResponsiveContainer>
+            </div>
+          ) : (
+            <p className="inline-empty">Confidence trends will populate as invoices are extracted over time.</p>
+          )}
         </section>
       </div>
     </>

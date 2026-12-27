@@ -404,3 +404,71 @@ def test_benchmark_scoring_v2_covers_11_fields_duplicates_and_sweep():
     assert metrics["controls"]["duplicate_caught"] == 1
     assert metrics["controls"]["arithmetic_mismatch_caught"] == 1
     assert len(metrics["threshold_sweep"]) == 9
+
+
+@pytest.mark.asyncio
+async def test_review_count_and_benchmark_fallback_endpoints():
+    from app.api.v1.routers.ap import get_latest_benchmark, get_review_count
+
+    engine, factory = await _make_session()
+    try:
+        async with factory() as session:
+            # 1 verified clean STP invoice (approved, low risk -> NOT counted)
+            ext1 = _clean_extraction("INV-OK", "Verified Corp", "27AABCU9603R1ZM")
+            doc1 = Document(
+                tenant_id="local",
+                filename="ok.pdf",
+                original_filename="ok.pdf",
+                file_path="",
+                status="completed",
+                extraction_result=ext1.model_dump(mode="json"),
+            )
+            session.add(doc1)
+            await session.flush()
+            inv1 = await project_document(session, doc1)
+            assert inv1 is not None
+            inv1.status = InvoiceStatus.APPROVED.value
+
+            # 1 review_required invoice -> counted
+            ext2 = _clean_extraction("INV-REV", "Pending Corp", "29AABCZ5678C1Z2", confidence=0.7)
+            doc2 = Document(
+                tenant_id="local",
+                filename="rev.pdf",
+                original_filename="rev.pdf",
+                file_path="",
+                status="completed",
+                extraction_result=ext2.model_dump(mode="json"),
+            )
+            session.add(doc2)
+            await session.flush()
+            inv2 = await project_document(session, doc2)
+            assert inv2 is not None
+            inv2.status = InvoiceStatus.REVIEW_REQUIRED.value
+
+            # 1 approved BUT high risk -> counted
+            ext3 = _clean_extraction("INV-HR", "Risk Corp", "33AABCK3456E1Z8")
+            doc3 = Document(
+                tenant_id="local",
+                filename="hr.pdf",
+                original_filename="hr.pdf",
+                file_path="",
+                status="completed",
+                extraction_result=ext3.model_dump(mode="json"),
+            )
+            session.add(doc3)
+            await session.flush()
+            inv3 = await project_document(session, doc3)
+            assert inv3 is not None
+            inv3.status = InvoiceStatus.APPROVED.value
+            inv3.risk_level = "high"
+
+            await session.flush()
+            res = await get_review_count(db=session, tenant_id="local")
+            assert res == {"count": 2}
+    finally:
+        await engine.dispose()
+
+    bench = await get_latest_benchmark()
+    assert bench["documents"] >= 1
+    assert "macro_field_f1" in bench
+    assert "threshold_sweep" in bench

@@ -1,0 +1,222 @@
+{
+  "generated_at": "2026-12-27T13:10:48.202875+00:00",
+  "documents": 40,
+  "evaluation_mode": "rules_on_manifest_text_layer",
+  "exact_match_accuracy": 1.0,
+  "macro_field_f1": 1.0,
+  "fields": {
+    "invoice_number": {
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0
+    },
+    "invoice_date": {
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0
+    },
+    "due_date": {
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0
+    },
+    "po_number": {
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0
+    },
+    "vendor_name": {
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0
+    },
+    "vendor_gstin": {
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0
+    },
+    "vendor_pan": {
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0
+    },
+    "subtotal": {
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0
+    },
+    "tax_total": {
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0
+    },
+    "grand_total": {
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0
+    },
+    "currency": {
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0
+    }
+  },
+  "line_items": {
+    "row_precision": 1.0,
+    "row_recall": 1.0,
+    "row_f1": 1.0,
+    "cell_accuracy": 1.0
+  },
+  "controls": {
+    "duplicate_total": 3,
+    "duplicate_caught": 3,
+    "duplicate_recall": 1.0,
+    "arithmetic_mismatch_total": 2,
+    "arithmetic_mismatch_caught": 2,
+    "arithmetic_mismatch_recall": 1.0
+  },
+  "categories": {
+    "arithmetic_mismatch": {
+      "count": 2,
+      "exact_match": 1.0
+    },
+    "clean": {
+      "count": 24,
+      "exact_match": 1.0
+    },
+    "distorted": {
+      "count": 11,
+      "exact_match": 1.0
+    },
+    "duplicate": {
+      "count": 3,
+      "exact_match": 1.0
+    }
+  },
+  "latency_ms": {
+    "p50": 5.0,
+    "p95": 8.0
+  },
+  "sources": {
+    "ocr_regex": 40
+  },
+  "vlm_fallback_rate": 0.0,
+  "ocr": {
+    "before": {
+      "cer": 0.0,
+      "wer": 0.0
+    },
+    "after": {
+      "cer": 0.0,
+      "wer": 0.0
+    },
+    "samples": 40
+  },
+  "assumptions": {
+    "baseline_manual_seconds": 180.0,
+    "stp_audit_seconds": 20.0,
+    "review_queue_seconds": 95.0,
+    "note": "Modeled inspection-time reduction assumes benchmark STP routing; not live production ERP telemetry."
+  },
+  "threshold_sweep": [
+    {
+      "threshold": 0.5,
+      "stp_count": 37,
+      "review_count": 3,
+      "stp_rate": 0.925,
+      "review_rate": 0.075,
+      "error_escape_count": 2,
+      "error_escape_rate": 0.0541,
+      "modeled_seconds_per_invoice": 25.6,
+      "modeled_time_saved_pct": 85.8
+    },
+    {
+      "threshold": 0.6,
+      "stp_count": 37,
+      "review_count": 3,
+      "stp_rate": 0.925,
+      "review_rate": 0.075,
+      "error_escape_count": 2,
+      "error_escape_rate": 0.0541,
+      "modeled_seconds_per_invoice": 25.6,
+      "modeled_time_saved_pct": 85.8
+    },
+    {
+      "threshold": 0.65,
+      "stp_count": 37,
+      "review_count": 3,
+      "stp_rate": 0.925,
+      "review_rate": 0.075,
+      "error_escape_count": 2,
+      "error_escape_rate": 0.0541,
+      "modeled_seconds_per_invoice": 25.6,
+      "modeled_time_saved_pct": 85.8
+    },
+    {
+      "threshold": 0.7,
+      "stp_count": 37,
+      "review_count": 3,
+      "stp_rate": 0.925,
+      "review_rate": 0.075,
+      "error_escape_count": 2,
+      "error_escape_rate": 0.0541,
+      "modeled_seconds_per_invoice": 25.6,
+      "modeled_time_saved_pct": 85.8
+    },
+    {
+      "threshold": 0.75,
+      "stp_count": 37,
+      "review_count": 3,
+      "stp_rate": 0.925,
+      "review_rate": 0.075,
+      "error_escape_count": 2,
+      "error_escape_rate": 0.0541,
+      "modeled_seconds_per_invoice": 25.6,
+      "modeled_time_saved_pct": 85.8
+    },
+    {
+      "threshold": 0.8,
+      "stp_count": 37,
+      "review_count": 3,
+      "stp_rate": 0.925,
+      "review_rate": 0.075,
+      "error_escape_count": 2,
+      "error_escape_rate": 0.0541,
+      "modeled_seconds_per_invoice": 25.6,
+      "modeled_time_saved_pct": 85.8
+    },
+    {
+      "threshold": 0.85,
+      "stp_count": 26,
+      "review_count": 14,
+      "stp_rate": 0.65,
+      "review_rate": 0.35,
+      "error_escape_count": 2,
+      "error_escape_rate": 0.0769,
+      "modeled_seconds_per_invoice": 46.2,
+      "modeled_time_saved_pct": 74.3
+    },
+    {
+      "threshold": 0.9,
+      "stp_count": 0,
+      "review_count": 40,
+      "stp_rate": 0.0,
+      "review_rate": 1.0,
+      "error_escape_count": 0,
+      "error_escape_rate": 0.0,
+      "modeled_seconds_per_invoice": 95.0,
+      "modeled_time_saved_pct": 47.2
+    },
+    {
+      "threshold": 0.95,
+      "stp_count": 0,
+      "review_count": 40,
+      "stp_rate": 0.0,
+      "review_rate": 1.0,
+      "error_escape_count": 0,
+      "error_escape_rate": 0.0,
+      "modeled_seconds_per_invoice": 95.0,
+      "modeled_time_saved_pct": 47.2
+    }
+  ]
+}

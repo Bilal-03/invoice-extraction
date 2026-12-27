@@ -84,6 +84,7 @@ export default function InvoiceDetailsPage() {
       setInvoice(response.data);
       setOverrideModal(false);
       setOverrideReason("");
+      window.dispatchEvent(new Event("ap-data-changed"));
     } catch (err) {
       const status = (err as { response?: { status?: number } }).response?.status;
       setActionError(getApiErrorMessage(err, "That workflow action could not be completed."));
@@ -108,6 +109,7 @@ export default function InvoiceDetailsPage() {
     if (!window.confirm(`Delete invoice ${invoice.invoice_number || invoice.id}?`)) return;
     try {
       await apiClient.delete(`/documents/${invoice.document_id}`);
+      window.dispatchEvent(new Event("ap-data-changed"));
       navigate("/invoices");
     } catch (err) {
       setActionError(getApiErrorMessage(err, "Unable to delete invoice."));
@@ -303,6 +305,7 @@ export default function InvoiceDetailsPage() {
           onSaved={(next) => {
             setInvoice(next);
             setShowPayment(false);
+            window.dispatchEvent(new Event("ap-data-changed"));
           }}
         />
       )}

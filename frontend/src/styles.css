@@ -274,3 +274,38 @@ h3 { font:600 15px/1.3 "DM Sans", sans-serif; }
 .override-box { padding: 18px 20px; }
 .slider-group { padding: 0 18px 16px; }
 .checkbox-stack { margin: 0 18px 18px; }
+
+/* ── Phase 4 live audit fixes: grids, mobile mode toggle, header alignment, readiness dot ── */
+.muted-text { white-space: nowrap; }
+.page-header .header-action { flex: none; flex-wrap: nowrap; }
+@media (max-width: 800px) { .page-header .header-action { flex-wrap: wrap; } }
+
+.metric-grid-5 { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); }
+.metric-grid-5 .metric-card { padding: 14px 13px; min-height: 124px; }
+.metric-grid-5 .metric-card > strong { font-size: 20px; }
+@media (min-width: 1024px) and (max-width: 1340px) {
+  .metric-grid-5 .metric-top { font-size: 9.5px; }
+  .metric-grid-5 .metric-card > strong { font-size: 19px; }
+}
+@media (max-width: 1023px) { .metric-grid-5 { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+@media (max-width: 720px) {
+  .metric-grid-5 { grid-template-columns: 1fr 1fr; }
+  .metric-grid-5 .metric-card:nth-child(5) { grid-column: 1 / -1; }
+}
+
+.policies-grid { display: grid; grid-template-columns: minmax(320px, 380px) minmax(0, 1fr); gap: 18px; align-items: start; }
+@media (max-width: 980px) { .policies-grid { grid-template-columns: 1fr; } }
+
+.tradeoff-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; align-items: stretch; }
+@media (max-width: 980px) { .tradeoff-grid { grid-template-columns: 1fr; } }
+
+.readiness-dot { flex: none; width: 8px; height: 8px; border-radius: 50%; margin-top: 2px; }
+@media (max-width: 640px) {
+  .readiness-banner { align-items: flex-start; flex-wrap: wrap; row-gap: 4px; }
+  .readiness-banner .readiness-dot { margin-top: 6px; }
+  .readiness-banner small { flex-basis: 100%; padding-left: 16px; }
+}
+
+.mobile-mode-toggle { display: none; width: 100%; justify-content: center; padding: 8px 10px; background: #2b332c; color: #eceee7; border-color: #3b463c; }
+.mobile-mode-toggle.sandbox { color: #f6e0bc; }
+@media (max-width: 800px) { .mobile-mode-toggle { display: inline-flex; } }

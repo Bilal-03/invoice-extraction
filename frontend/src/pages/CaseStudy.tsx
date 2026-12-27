@@ -10,13 +10,24 @@ import {
   YAxis,
 } from "recharts";
 import { fetchBenchmarkReport, type BenchmarkReport } from "../lib/api-client";
-import { MetricCard, PageHeader } from "../components/ap";
+import { LoadingRow, MetricCard, PageHeader } from "../components/ap";
 
 export default function CaseStudyPage() {
   const [report, setReport] = useState<BenchmarkReport | null>(null);
+  const [loading, setLoading] = useState(true);
 
   useEffect(() => {
-    void fetchBenchmarkReport().then(setReport);
+    let active = true;
+    void fetchBenchmarkReport()
+      .then((data) => {
+        if (active) setReport(data);
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => {
+      active = false;
+    };
   }, []);
 
   const fieldData = report
@@ -77,7 +88,7 @@ export default function CaseStudyPage() {
         </div>
       </section>
 
-      <div className="dashboard-grid" style={{ marginBottom: 20 }}>
+      <div className="tradeoff-grid" style={{ marginBottom: 20 }}>
         <section className="panel">
           <div className="panel-heading">
             <div>
@@ -126,7 +137,11 @@ export default function CaseStudyPage() {
         </section>
       </div>
 
-      {report ? (
+      {loading ? (
+        <section className="panel">
+          <LoadingRow />
+        </section>
+      ) : report ? (
         <>
           <div className="metric-grid">
             <MetricCard
@@ -170,18 +185,24 @@ export default function CaseStudyPage() {
               </span>
             </div>
             <div className="recharts-box">
-              <ResponsiveContainer width="100%" height={290}>
-                <BarChart data={fieldData} margin={{ bottom: 42 }}>
+              <ResponsiveContainer width="100%" height={305}>
+                <BarChart data={fieldData} margin={{ top: 14, right: 16, left: 12, bottom: 56 }}>
                   <CartesianGrid strokeDasharray="3 3" stroke="#e4e3dc" vertical={false} />
                   <XAxis
                     dataKey="field"
                     interval={0}
-                    angle={-28}
+                    angle={-30}
                     textAnchor="end"
-                    height={68}
-                    tick={{ fontSize: 10.5, fill: "#62685f" }}
+                    height={74}
+                    tick={{ fontSize: 10, fill: "#62685f" }}
                   />
-                  <YAxis domain={[0, 100]} unit="%" tick={{ fontSize: 11, fill: "#62685f" }} width={40} />
+                  <YAxis
+                    domain={[0, 100]}
+                    allowDataOverflow={false}
+                    unit="%"
+                    tick={{ fontSize: 11, fill: "#62685f" }}
+                    width={46}
+                  />
                   <Tooltip />
                   <Bar dataKey="f1" name="Field F1 %" fill="#24705D" radius={[5, 5, 0, 0]} />
                 </BarChart>

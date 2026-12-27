@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useDropzone } from "react-dropzone";
 import { ArrowRight, Check, FileUp, Files, Loader2, Sparkles, X } from "lucide-react";
-import { Link } from "react-router-dom";
+import { Link, useOutletContext } from "react-router-dom";
 import {
   API_BASE_URL,
   apiClient,
@@ -11,8 +11,8 @@ import {
   type DocumentResponse,
   type DocumentUploadResponse,
   type Invoice,
+  type ProviderStatus,
 } from "../lib/api-client";
-import { DEMO_ASSET_PATH } from "../lib/demo-fixtures";
 import { EmptyState, InvoiceUploader, PageHeader } from "../components/ap";
 
 type PendingUpload = {
@@ -44,6 +44,13 @@ export default function UploadPage() {
   const [uploading, setUploading] = useState(false);
   const [message, setMessage] = useState("");
   const [errorMsg, setErrorMsg] = useState("");
+  const outletCtx = useOutletContext<{ provider: ProviderStatus | null } | null>();
+  const provider = outletCtx?.provider || null;
+  const providerLabel = provider?.available
+    ? `${provider.active_provider} ready`
+    : provider?.profile === "interactive-sandbox"
+      ? "Interactive sandbox active"
+      : "AI verifier optional";
   const streamsRef = useRef<Map<string, EventSource>>(new Map());
   const isSandbox = getDataMode().mode === "sandbox";
 
@@ -66,9 +73,9 @@ export default function UploadPage() {
     });
   }, []);
 
-  const loadSample = async (filename: string) => {
+  const loadSample = async (assetPath: string, filename: string) => {
     try {
-      const res = await fetch(DEMO_ASSET_PATH);
+      const res = await fetch(assetPath);
       const blob = res.ok ? await res.blob() : new Blob(["sample"], { type: "image/png" });
       onDrop([new File([blob], filename, { type: blob.type || "image/png" })]);
     } catch {
@@ -108,6 +115,7 @@ export default function UploadPage() {
       setQueue((prev) =>
         prev.map((q) => (q.id === docId ? { ...q, status: "completed", invoiceId: invoice.data.id } : q)),
       );
+      window.dispatchEvent(new Event("ap-data-changed"));
     } catch {
       /* projection may still be committing */
     }
@@ -232,6 +240,7 @@ export default function UploadPage() {
       ...curr,
     ]);
     if (uploaded.length) {
+      window.dispatchEvent(new Event("ap-data-changed"));
       setMessage(
         `${uploaded.length} invoice${uploaded.length === 1 ? "" : "s"} queued into the extraction pipeline.`,
       );
@@ -246,7 +255,7 @@ export default function UploadPage() {
         title="Upload invoices into the ledger"
         description="Drop PDFs or images here. The pipeline preserves original source bytes, OpenCV preprocessing artifacts, OCR evidence, and audit state."
       />
-      <InvoiceUploader dropzone={dropzone} uploading={uploading} />
+      <InvoiceUploader dropzone={dropzone} uploading={uploading} providerLabel={providerLabel} />
 
       <div className="demo-upload-callout">
         <span>
@@ -260,7 +269,7 @@ export default function UploadPage() {
           <button
             type="button"
             className="secondary-button tiny"
-            onClick={() => void loadSample("clean-invoice-sample.png")}
+            onClick={() => void loadSample("/demo-assets/sample-clean.png", "clean-invoice-sample.png")}
             disabled={uploading}
           >
             Clean (STP)
@@ -268,7 +277,7 @@ export default function UploadPage() {
           <button
             type="button"
             className="secondary-button tiny"
-            onClick={() => void loadSample("noisy-scan-invoice.png")}
+            onClick={() => void loadSample("/demo-assets/sample-noisy.jpg", "noisy-scan-invoice.jpg")}
             disabled={uploading}
           >
             Noisy scan (Review)
@@ -276,7 +285,7 @@ export default function UploadPage() {
           <button
             type="button"
             className="secondary-button tiny"
-            onClick={() => void loadSample("dup-INV-2026-1024.png")}
+            onClick={() => void loadSample("/demo-assets/sample-duplicate.png", "dup-INV-2026-1024.png")}
             disabled={uploading}
           >
             Duplicate (Blocked)

@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   AlertTriangle,
   BarChart3,
@@ -38,7 +38,6 @@ import {
   subscribeDataMode,
   type DataMode,
   type FallbackReason,
-  type InvoiceList,
   type ProviderStatus,
 } from "./lib/api-client";
 import { Input } from "./components/ui/input";
@@ -120,33 +119,54 @@ function AppShell() {
     getDataMode(),
   );
   const [probing, setProbing] = useState(false);
+  const lastFetchedModeRef = useRef<DataMode | null>(null);
   const navigate = useNavigate();
   const location = useLocation();
 
+  const refreshBadge = useCallback(() => {
+    void apiClient
+      .get<{ count: number }>("/review-count")
+      .then((res) => setReviewCount(res.data.count))
+      .catch(() => undefined);
+  }, []);
+
+  // Scroll to top on every sidebar/route navigation so sticky topbar never clips <h1>
   useEffect(() => {
-    const unsubscribe = subscribeDataMode((mode, reason) => setModeState({ mode, reason }));
-    void probeLiveApi().then(() => {
+    window.scrollTo({ top: 0, behavior: "instant" as ScrollBehavior });
+  }, [location.pathname]);
+
+  // Single boot probe + mode subscription (no double-fetch per mount)
+  useEffect(() => {
+    let active = true;
+    const loadShellMeta = (mode: DataMode) => {
+      if (!active || lastFetchedModeRef.current === mode) return;
+      lastFetchedModeRef.current = mode;
       void apiClient
         .get<ProviderStatus>("/provider/status")
-        .then((res) => setProvider(res.data))
+        .then((res) => {
+          if (active) setProvider(res.data);
+        })
         .catch(() => undefined);
-    });
-    return unsubscribe;
-  }, [modeState.mode]);
+      refreshBadge();
+    };
 
-  useEffect(() => {
-    void apiClient
-      .get<InvoiceList>("/invoices?page_size=100")
-      .then((res) => {
-        const count = res.data.invoices.filter(
-          (i) =>
-            ["review_required", "duplicate", "on_hold"].includes(i.status) ||
-            i.risk_level === "high",
-        ).length;
-        setReviewCount(count);
-      })
-      .catch(() => undefined);
-  }, [location.pathname, modeState.mode]);
+    const unsubscribe = subscribeDataMode((mode, reason) => {
+      setModeState({ mode, reason });
+      loadShellMeta(mode);
+    });
+
+    void probeLiveApi().then((mode) => {
+      loadShellMeta(mode);
+    });
+
+    const onDataChanged = () => refreshBadge();
+    window.addEventListener("ap-data-changed", onDataChanged);
+    return () => {
+      active = false;
+      unsubscribe();
+      window.removeEventListener("ap-data-changed", onDataChanged);
+    };
+  }, [refreshBadge]);
 
   useEffect(() => {
     if (!sidebarOpen) return;
@@ -227,6 +247,17 @@ function AppShell() {
           ))}
         </nav>
         <div className="sidebar-bottom">
+          <button
+            type="button"
+            className={`environment-tag mode-pill mobile-mode-toggle ${modeState.mode}`}
+            onClick={() => {
+              setSidebarOpen(false);
+              if (modeState.mode === "live") setDataMode("sandbox", "manual");
+              else void retryLive();
+            }}
+          >
+            <i /> {modeState.mode === "live" ? "Live API · Switch to Sandbox" : "Sandbox · Retry Live API"}
+          </button>
           <div className="provider-card">
             <span className={`live-dot ${provider?.available ? "available" : ""}`} />
             <div>
@@ -318,7 +349,7 @@ function AppShell() {
         )}
 
         <div className="page-wrap">
-          <Outlet />
+          <Outlet context={{ provider }} />
         </div>
       </main>
     </div>

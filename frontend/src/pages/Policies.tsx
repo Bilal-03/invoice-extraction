@@ -156,7 +156,7 @@ export default function PoliciesPage() {
         />
       </div>
 
-      <div className="dashboard-grid">
+      <div className="policies-grid">
         <section className="panel">
           <div className="panel-heading">
             <div>
@@ -239,7 +239,7 @@ export default function PoliciesPage() {
           </div>
         </section>
 
-        <section className="panel span-two">
+        <section className="panel">
           <div className="panel-heading">
             <div>
               <span className="eyebrow">Threshold trade-off curve</span>

@@ -263,17 +263,21 @@ export default function DashboardPage() {
             </div>
             <span className="muted-text">{data.total_invoices} records</span>
           </div>
-          <div className="recharts-box">
-            <ResponsiveContainer width="100%" height={220}>
-              <BarChart data={monthly.length ? monthly : [{ label: "Now", count: 0, confidence: 0 }]}>
-                <CartesianGrid strokeDasharray="3 3" stroke="#e4e3dc" vertical={false} />
-                <XAxis dataKey="label" tick={{ fontSize: 11, fill: "#62685f" }} />
-                <YAxis allowDecimals={false} tick={{ fontSize: 11, fill: "#62685f" }} width={28} />
-                <Tooltip />
-                <Bar dataKey="count" name="Invoices" fill="#20251F" radius={[5, 5, 0, 0]} />
-              </BarChart>
-            </ResponsiveContainer>
-          </div>
+          {monthly.length ? (
+            <div className="recharts-box">
+              <ResponsiveContainer width="100%" height={220}>
+                <BarChart data={monthly}>
+                  <CartesianGrid strokeDasharray="3 3" stroke="#e4e3dc" vertical={false} />
+                  <XAxis dataKey="label" tick={{ fontSize: 11, fill: "#62685f" }} />
+                  <YAxis allowDecimals={false} tick={{ fontSize: 11, fill: "#62685f" }} width={28} />
+                  <Tooltip />
+                  <Bar dataKey="count" name="Invoices" fill="#20251F" radius={[5, 5, 0, 0]} />
+                </BarChart>
+              </ResponsiveContainer>
+            </div>
+          ) : (
+            <p className="inline-empty">Monthly volume appears once invoices are processed.</p>
+          )}
         </section>
 
         <section className="panel chart-card">

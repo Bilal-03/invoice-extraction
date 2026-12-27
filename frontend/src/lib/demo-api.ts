@@ -509,6 +509,13 @@ async function getRequest(config: InternalAxiosRequestConfig): Promise<AxiosResp
       by_type: byType,
     });
   }
+  if (path === "/review-count") {
+    const count = demoState.invoices.filter(
+      (i) =>
+        ["review_required", "duplicate", "on_hold"].includes(i.status) || i.risk_level === "high",
+    ).length;
+    return response(config, { count });
+  }
   if (path === "/risk-queue") {
     const items = demoState.invoices.filter((inv) => ["medium", "high"].includes(inv.risk_level));
     return response(config, { invoices: items, total: items.length, page: 1, page_size: items.length || 1, total_pages: 1 });
