@@ -1,6 +1,6 @@
 # Invoice Intelligence Platform
 
-> **Portfolio Prototype Note:** A sanitized, full-stack accounts-payable automation prototype recreating the AP workflow, confidence-gated routing, exception queues, vendor KYC controls, and audit framework scoped during my AI & Automation Internship at **Techpanion Solutions (Jun–Jul 2024)**. All sample records are 100% synthetic.
+> **Portfolio Project Note:** An independent full-stack accounts-payable automation console modeling Indian GST invoice intake, confidence-gated routing, exception queues, vendor KYC controls, and an auditable review framework. All sample records are 100% synthetic.
 
 A full-stack accounts-payable automation platform for invoice ingestion, layout-aware OCR, structured extraction, validation, policy-gated straight-through processing (STP), human review, vendor onboarding, PO matching, payments, risk scoring, immutable audit logs, and analytics.
 

@@ -42,15 +42,15 @@ export default function CaseStudyPage() {
       <PageHeader
         eyebrow="Product Case Study &amp; Methodology"
         title="Automating Accounts Payable Intake"
-        description="A sanitized portfolio rebuild recreating the end-to-end AP workflow mapped during my AI & Automation Internship at Techpanion Solutions (Jun–Jul 2024), built exclusively on synthetic data."
+        description="An independent full-stack portfolio project modeling end-to-end Indian GST accounts payable intake, confidence-gated straight-through processing, and human-in-the-loop controls on synthetic data."
       />
 
       <div className="readiness-banner ready" style={{ marginBottom: 22 }}>
         <span className="readiness-dot" />
-        <strong>Truthful scope disclosure</strong>
+        <strong>Synthetic data disclosure</strong>
         <small>
           All invoices, GSTINs, vendors, and POs shown in this live console are 100% synthetic. No
-          proprietary Techpanion data or production ERP credentials are used.
+          real company data or production ERP credentials are used.
         </small>
       </div>
 

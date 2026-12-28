@@ -40,8 +40,14 @@ function loadDemoState(): DemoState {
 }
 
 let demoState: DemoState = typeof window !== "undefined" ? loadDemoState() : createDemoState();
+let sandboxMutated = false;
 
-function persist(): void {
+export function hasSandboxMutations(): boolean {
+  return sandboxMutated;
+}
+
+function persist(markDirty = true): void {
+  if (markDirty) sandboxMutated = true;
   try {
     window.localStorage.setItem(STORAGE_KEY, JSON.stringify(demoState));
   } catch {
@@ -51,7 +57,8 @@ function persist(): void {
 
 export function resetDemoState(): void {
   demoState = createDemoState();
-  persist();
+  sandboxMutated = false;
+  persist(false);
 }
 
 function clone<T>(value: T): T {

@@ -1,6 +1,6 @@
 import axios, { AxiosError } from "axios";
 import type { AxiosAdapter, InternalAxiosRequestConfig } from "axios";
-import { demoAdapter, resetDemoState } from "./demo-api";
+import { demoAdapter, hasSandboxMutations, resetDemoState } from "./demo-api";
 
 export const FORCED_DEMO_MODE =
   import.meta.env.VITE_DEMO_MODE === "true" || import.meta.env.MODE === "demo";
@@ -9,25 +9,35 @@ export const API_BASE_URL = (
   import.meta.env.VITE_API_URL || "http://localhost:8000"
 ).replace(/\/$/, "");
 
+const FAST_PROBE_TIMEOUT_MS = 4000;
+const WAKE_PROBE_TIMEOUT_MS = 75000;
+const WAKE_RETRY_DELAY_MS = 3000;
+
 export type DataMode = "live" | "sandbox";
-export type FallbackReason = "forced" | "unreachable" | "manual" | null;
+export type FallbackReason = "forced" | "waking" | "unreachable" | "manual" | null;
+export type DataModeState = { mode: DataMode; reason: FallbackReason; liveReady: boolean };
 
 let currentMode: DataMode = FORCED_DEMO_MODE ? "sandbox" : "live";
 let fallbackReason: FallbackReason = FORCED_DEMO_MODE ? "forced" : null;
+let liveReady = false;
+let switchWhenAwake = false;
 let healthChecked = FORCED_DEMO_MODE;
 let healthCheckPromise: Promise<DataMode> | null = null;
-const modeListeners = new Set<(mode: DataMode, reason: FallbackReason) => void>();
+let wakePromise: Promise<DataMode> | null = null;
+const modeListeners = new Set<
+  (mode: DataMode, reason: FallbackReason, liveReady: boolean) => void
+>();
 
 function notifyMode() {
-  modeListeners.forEach((listener) => listener(currentMode, fallbackReason));
+  modeListeners.forEach((listener) => listener(currentMode, fallbackReason, liveReady));
 }
 
-export function getDataMode(): { mode: DataMode; reason: FallbackReason } {
-  return { mode: currentMode, reason: fallbackReason };
+export function getDataMode(): DataModeState {
+  return { mode: currentMode, reason: fallbackReason, liveReady };
 }
 
 export function subscribeDataMode(
-  listener: (mode: DataMode, reason: FallbackReason) => void,
+  listener: (mode: DataMode, reason: FallbackReason, liveReady: boolean) => void,
 ): () => void {
   modeListeners.add(listener);
   return () => {
@@ -38,6 +48,12 @@ export function subscribeDataMode(
 export function setDataMode(mode: DataMode, reason: FallbackReason = "manual") {
   currentMode = mode;
   fallbackReason = mode === "sandbox" ? reason : null;
+  if (mode === "live") {
+    liveReady = true;
+    switchWhenAwake = false;
+  } else if (reason === "manual" || reason === "forced") {
+    switchWhenAwake = false;
+  }
   notifyMode();
 }
 
@@ -48,35 +64,107 @@ export function resetSandboxData() {
 
 const defaultAdapter = axios.getAdapter(axios.defaults.adapter);
 
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => window.setTimeout(resolve, ms));
+}
+
+async function pingHealth(timeoutMs: number): Promise<boolean> {
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const response = await fetch(`${API_BASE_URL}/health`, {
+      method: "GET",
+      cache: "no-store",
+      signal: controller.signal,
+    });
+    return response.ok;
+  } catch {
+    return false;
+  } finally {
+    window.clearTimeout(timer);
+  }
+}
+
+export function wakeLiveApi(): Promise<DataMode> {
+  if (FORCED_DEMO_MODE) {
+    setDataMode("sandbox", "forced");
+    return Promise.resolve("sandbox");
+  }
+  if (wakePromise) return wakePromise;
+
+  wakePromise = (async () => {
+    const deadline = Date.now() + WAKE_PROBE_TIMEOUT_MS;
+    while (Date.now() < deadline) {
+      const remaining = deadline - Date.now();
+      const attemptStart = Date.now();
+      const ok = await pingHealth(remaining);
+      if (ok) {
+        liveReady = true;
+        healthChecked = true;
+        const shouldAutoSwitch =
+          switchWhenAwake ||
+          (currentMode === "sandbox" &&
+            fallbackReason === "waking" &&
+            !hasSandboxMutations());
+        switchWhenAwake = false;
+        if (shouldAutoSwitch) {
+          setDataMode("live", null);
+          return "live" as DataMode;
+        }
+        notifyMode();
+        return currentMode;
+      }
+      const elapsed = Date.now() - attemptStart;
+      const waitMs = Math.min(WAKE_RETRY_DELAY_MS, Math.max(0, deadline - Date.now()));
+      if (waitMs > 0 && elapsed < remaining) {
+        await sleep(waitMs);
+      }
+    }
+    liveReady = false;
+    healthChecked = true;
+    switchWhenAwake = false;
+    if (currentMode === "sandbox" && fallbackReason === "waking") {
+      setDataMode("sandbox", "unreachable");
+    } else {
+      notifyMode();
+    }
+    return "sandbox" as DataMode;
+  })().finally(() => {
+    wakePromise = null;
+  });
+
+  return wakePromise;
+}
+
 export async function probeLiveApi(force = false): Promise<DataMode> {
   if (FORCED_DEMO_MODE) {
     setDataMode("sandbox", "forced");
     return "sandbox";
   }
-  if (healthChecked && !force) return currentMode;
-  if (healthCheckPromise && !force) return healthCheckPromise;
+  if (force) {
+    switchWhenAwake = true;
+    if (currentMode === "sandbox" && !liveReady) {
+      setDataMode("sandbox", "waking");
+    }
+    return wakeLiveApi();
+  }
+  if (healthChecked) return currentMode;
+  if (healthCheckPromise) return healthCheckPromise;
 
   healthCheckPromise = (async () => {
-    const controller = new AbortController();
-    const timer = window.setTimeout(() => controller.abort(), 3500);
-    try {
-      const response = await fetch(`${API_BASE_URL}/health`, {
-        method: "GET",
-        signal: controller.signal,
-      });
-      if (!response.ok) throw new Error(`HTTP ${response.status}`);
-      healthChecked = true;
+    const ok = await pingHealth(FAST_PROBE_TIMEOUT_MS);
+    healthChecked = true;
+    if (ok) {
       setDataMode("live", null);
       return "live" as DataMode;
-    } catch {
-      healthChecked = true;
-      setDataMode("sandbox", "unreachable");
-      return "sandbox" as DataMode;
-    } finally {
-      window.clearTimeout(timer);
-      healthCheckPromise = null;
     }
-  })();
+    liveReady = false;
+    setDataMode("sandbox", "waking");
+    void wakeLiveApi();
+    return "sandbox" as DataMode;
+  })().finally(() => {
+    healthCheckPromise = null;
+  });
   return healthCheckPromise;
 }
 
@@ -96,7 +184,11 @@ const hybridAdapter: AxiosAdapter = async (config: InternalAxiosRequestConfig) =
     const isGatewayDown =
       axiosErr.response && [502, 503, 504].includes(axiosErr.response.status);
     if (isNetworkOrTimeout || isGatewayDown) {
-      setDataMode("sandbox", "unreachable");
+      if (currentMode === "live") {
+        liveReady = false;
+        setDataMode("sandbox", "waking");
+        void wakeLiveApi();
+      }
       return demoAdapter(config);
     }
     throw error;
@@ -105,7 +197,7 @@ const hybridAdapter: AxiosAdapter = async (config: InternalAxiosRequestConfig) =
 
 export const apiClient = axios.create({
   baseURL: `${API_BASE_URL}/api/v1`,
-  timeout: 8000,
+  timeout: 15000,
   headers: { "Content-Type": "application/json" },
   adapter: hybridAdapter,
 });
@@ -663,6 +755,7 @@ export async function uploadDocument(
   const form = new FormData();
   form.append("file", file);
   const response = await apiClient.post<DocumentUploadResponse>("/documents", form, {
+    timeout: 45000,
     headers: { "Content-Type": "multipart/form-data" },
     onUploadProgress: (event) => {
       const total = event.total || file.size;

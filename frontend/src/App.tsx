@@ -37,7 +37,7 @@ import {
   setDataMode,
   subscribeDataMode,
   type DataMode,
-  type FallbackReason,
+  type DataModeState,
   type ProviderStatus,
 } from "./lib/api-client";
 import { Input } from "./components/ui/input";
@@ -115,10 +115,9 @@ function AppShell() {
   const [search, setSearch] = useState("");
   const [provider, setProvider] = useState<ProviderStatus | null>(null);
   const [reviewCount, setReviewCount] = useState<number>(0);
-  const [modeState, setModeState] = useState<{ mode: DataMode; reason: FallbackReason }>(
-    getDataMode(),
-  );
+  const [modeState, setModeState] = useState<DataModeState>(getDataMode());
   const [probing, setProbing] = useState(false);
+  const [resetVersion, setResetVersion] = useState(0);
   const lastFetchedModeRef = useRef<DataMode | null>(null);
   const navigate = useNavigate();
   const location = useLocation();
@@ -150,8 +149,8 @@ function AppShell() {
       refreshBadge();
     };
 
-    const unsubscribe = subscribeDataMode((mode, reason) => {
-      setModeState({ mode, reason });
+    const unsubscribe = subscribeDataMode((mode, reason, liveReady) => {
+      setModeState({ mode, reason, liveReady });
       loadShellMeta(mode);
     });
 
@@ -178,10 +177,13 @@ function AppShell() {
   }, [sidebarOpen]);
 
   const retryLive = async () => {
+    if (modeState.liveReady) {
+      setDataMode("live", null);
+      return;
+    }
     setProbing(true);
     try {
       await probeLiveApi(true);
-      navigate(0);
     } finally {
       setProbing(false);
     }
@@ -189,8 +191,12 @@ function AppShell() {
 
   const handleResetSandbox = () => {
     resetSandboxData();
-    navigate(0);
+    setResetVersion((v) => v + 1);
+    refreshBadge();
   };
+
+  const isWaking = modeState.mode === "sandbox" && modeState.reason === "waking" && !modeState.liveReady;
+  const isLiveReady = modeState.mode === "sandbox" && modeState.liveReady;
 
   return (
     <div className="app-shell">
@@ -256,7 +262,14 @@ function AppShell() {
               else void retryLive();
             }}
           >
-            <i /> {modeState.mode === "live" ? "Live API · Switch to Sandbox" : "Sandbox · Retry Live API"}
+            <i />{" "}
+            {modeState.mode === "live"
+              ? "Live API · Switch to Sandbox"
+              : isLiveReady
+                ? "Sandbox · Switch to Live API"
+                : isWaking
+                  ? "Sandbox · Waking Live API…"
+                  : "Sandbox · Retry Live API"}
           </button>
           <div className="provider-card">
             <span className={`live-dot ${provider?.available ? "available" : ""}`} />
@@ -268,8 +281,8 @@ function AppShell() {
           <div className="workspace-user">
             <span className="avatar">BC</span>
             <div>
-              <strong>Techpanion rebuild</strong>
-              <small>Portfolio prototype · v2</small>
+              <strong>AP Workspace</strong>
+              <small>Portfolio project · v2</small>
             </div>
           </div>
         </div>
@@ -308,7 +321,14 @@ function AppShell() {
               }
               title="Switch between Live API and Interactive Sandbox"
             >
-              <i /> {modeState.mode === "live" ? "Live API" : "Interactive Sandbox"}
+              <i />{" "}
+              {modeState.mode === "live"
+                ? "Live API"
+                : isLiveReady
+                  ? "Live ready · Switch"
+                  : isWaking
+                    ? "Sandbox · Waking"
+                    : "Interactive Sandbox"}
             </button>
             <Link
               className="primary-button compact"
@@ -321,22 +341,29 @@ function AppShell() {
         </header>
 
         {modeState.mode === "sandbox" && (
-          <div className="mode-banner" role="status">
+          <div className={`mode-banner ${isLiveReady ? "live-ready" : ""}`} role="status">
             <span>
-              <strong>Interactive Sandbox</strong> ·{" "}
-              {modeState.reason === "unreachable"
-                ? "Live backend is sleeping or unreachable — switched cleanly to synthetic data persisted in your browser."
-                : "Running on synthetic Indian GST invoices recreating the Techpanion AP workflow."}
+              <strong>{isLiveReady ? "Live backend is ready" : "Interactive Sandbox"}</strong> ·{" "}
+              {isLiveReady
+                ? "Your current sandbox view is intact — switch over to live data whenever you're ready."
+                : modeState.reason === "waking"
+                  ? "Waking live backend (free-tier cold start takes ~35–60s) — showing synthetic data meanwhile."
+                  : modeState.reason === "unreachable"
+                    ? "Live backend could not be reached — switched cleanly to synthetic data persisted in your browser."
+                    : "Running on synthetic Indian GST invoices persisted in your browser."}
             </span>
             <div className="mode-banner-actions">
-              <button
-                type="button"
-                className="secondary-button tiny"
-                onClick={() => void retryLive()}
-                disabled={probing}
-              >
-                <RefreshCw size={12} className={probing ? "spin" : ""} /> Retry live
-              </button>
+              {modeState.reason !== "forced" && (
+                <button
+                  type="button"
+                  className="secondary-button tiny"
+                  onClick={() => void retryLive()}
+                  disabled={probing || isWaking}
+                >
+                  <RefreshCw size={12} className={probing || isWaking ? "spin" : ""} />{" "}
+                  {isLiveReady ? "Switch to live" : isWaking ? "Waking…" : "Retry live"}
+                </button>
+              )}
               <button
                 type="button"
                 className="secondary-button tiny"
@@ -349,7 +376,7 @@ function AppShell() {
         )}
 
         <div className="page-wrap">
-          <Outlet context={{ provider }} />
+          <Outlet key={`${modeState.mode}-${resetVersion}`} context={{ provider }} />
         </div>
       </main>
     </div>
