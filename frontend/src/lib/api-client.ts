@@ -11,7 +11,7 @@ export const API_BASE_URL = (
 
 const FAST_PROBE_TIMEOUT_MS = 4000;
 const WAKE_PROBE_TIMEOUT_MS = 75000;
-const WAKE_RETRY_DELAY_MS = 3000;
+const WAKE_RETRY_DELAYS_MS = [3000, 5000, 8000, 10000];
 
 export type DataMode = "live" | "sandbox";
 export type FallbackReason = "forced" | "waking" | "unreachable" | "manual" | null;
@@ -68,11 +68,14 @@ function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => window.setTimeout(resolve, ms));
 }
 
-async function pingHealth(timeoutMs: number): Promise<boolean> {
+async function pingBackend(timeoutMs: number): Promise<boolean> {
   const controller = new AbortController();
   const timer = window.setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const response = await fetch(`${API_BASE_URL}/health`, {
+    // Use /ready rather than /health: uBlock Origin's ||onrender.com/health rule
+    // blocks browser requests to /health on *.onrender.com, and /ready also
+    // confirms database connectivity before switching into live mode.
+    const response = await fetch(`${API_BASE_URL}/ready`, {
       method: "GET",
       cache: "no-store",
       signal: controller.signal,
@@ -94,10 +97,11 @@ export function wakeLiveApi(): Promise<DataMode> {
 
   wakePromise = (async () => {
     const deadline = Date.now() + WAKE_PROBE_TIMEOUT_MS;
+    let attempt = 0;
     while (Date.now() < deadline) {
       const remaining = deadline - Date.now();
       const attemptStart = Date.now();
-      const ok = await pingHealth(remaining);
+      const ok = await pingBackend(remaining);
       if (ok) {
         liveReady = true;
         healthChecked = true;
@@ -115,7 +119,9 @@ export function wakeLiveApi(): Promise<DataMode> {
         return currentMode;
       }
       const elapsed = Date.now() - attemptStart;
-      const waitMs = Math.min(WAKE_RETRY_DELAY_MS, Math.max(0, deadline - Date.now()));
+      const delay = WAKE_RETRY_DELAYS_MS[Math.min(attempt, WAKE_RETRY_DELAYS_MS.length - 1)];
+      attempt += 1;
+      const waitMs = Math.min(delay, Math.max(0, deadline - Date.now()));
       if (waitMs > 0 && elapsed < remaining) {
         await sleep(waitMs);
       }
@@ -152,7 +158,7 @@ export async function probeLiveApi(force = false): Promise<DataMode> {
   if (healthCheckPromise) return healthCheckPromise;
 
   healthCheckPromise = (async () => {
-    const ok = await pingHealth(FAST_PROBE_TIMEOUT_MS);
+    const ok = await pingBackend(FAST_PROBE_TIMEOUT_MS);
     healthChecked = true;
     if (ok) {
       setDataMode("live", null);
